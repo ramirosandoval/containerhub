@@ -63,6 +63,7 @@ ContainerHub uses the current Drax environment names directly:
 | `DRAX_JWT_EXPIRATION` | no | Access-token lifetime; Drax defaults to `1h` |
 | `DRAX_JWT_ISSUER` | no | Access-token issuer; Drax defaults to `DRAX` |
 | `DRAX_PORT` | no | Backend port; ContainerHub defaults to `9998` |
+| `CONTAINERHUB_TRUSTED_PROXIES` | no | Lista de IP/CIDR de proxies confiables separados por comas; vacío = no confiar en `X-Forwarded-For` |
 | `TERMINAL_ALLOWED_ORIGIN` | in production | Exact browser origin allowed to open terminal WebSockets, for example `https://containerhub.example.com` |
 | `CONTAINERHUB_BOOTSTRAP_ENABLED` | no | Explicit initial-user opt-in: `true` or `false`; omitted defaults to `false` |
 | `CONTAINERHUB_BOOTSTRAP_NAME` | when bootstrap is enabled | Initial user's display name |
@@ -70,6 +71,14 @@ ContainerHub uses the current Drax environment names directly:
 | `CONTAINERHUB_BOOTSTRAP_PASSWORD` | when bootstrap is enabled | Initial user's password; no default or example value is provided |
 | `CONTAINERHUB_BOOTSTRAP_EMAIL` | when bootstrap is enabled | Initial user's email required by Drax |
 | `CONTAINERHUB_BOOTSTRAP_PHONE` | when bootstrap is enabled | Initial user's phone required by the Drax create-user contract |
+
+Rate limiting: todas las rutas del backend (REST/Drax, GraphQL, `/status`,
+`/documentation` y archivos SPA) y cada handshake WebSocket comparten una
+cuota de 300 solicitudes por minuto e IP cliente. Al excederla, la respuesta
+HTTP es 429 con `Retry-After`. Los mensajes dentro de un WebSocket ya abierto
+no son solicitudes HTTP y no consumen cuota. El contador vive en memoria de
+cada proceso: reiniciar el backend reinicia su contador. API keys distintas
+desde una misma IP comparten la cuota.
 
 Startup fails before database connection or bootstrap work when a required
 value is missing. `DRAX_JWT_SECRET` and `DRAX_APIKEY_SECRET` deliberately have

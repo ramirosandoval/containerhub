@@ -99,6 +99,18 @@ API keys ni configuración sensible por HTTP en redes compartidas. Vault debe
 ser alcanzable desde las tareas: `localhost` dentro del contenedor no es el
 manager. App y agente deben usar imágenes accesibles desde sus nodos.
 
+Antes del corte, medir solicitudes por minuto del navegador, health checks y
+Docker DevOps desde las IP reales. Configura `CONTAINERHUB_TRUSTED_PROXIES` con
+la IP/CIDR del peer reverse proxy/ingress que conecta directamente con Fastify
+(por ejemplo, `10.20.30.0/24` **solo si esa es la red real**); asegúrate de que
+el proxy sobrescribe `X-Forwarded-For` y bloquea acceso directo al puerto host.
+Sin esta variable, los clientes detrás de un único proxy comparten el cupo
+por su IP socket. No usar `true` ni `0.0.0.0/0` como proxy confiable.
+Como el contador está en memoria, antes de aumentar `replicas: 1` necesitarás
+un store distribuido (por ejemplo, Redis) para mantener la cuota global.
+Un 429 en `/status` puede afectar health checks; si ocurre, revisar el límite
+y el origen del tráfico antes de introducir excepciones aprobadas.
+
 Antes de desplegar, verifica en el manager sin imprimir secretos ni toda la
 configuración interpolada:
 
