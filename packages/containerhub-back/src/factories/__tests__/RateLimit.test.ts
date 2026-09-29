@@ -83,3 +83,40 @@ test('an exhausted HTTP quota rejects the terminal WebSocket handshake', async (
         await server.fastify.close()
     }
 })
+
+test('only configured proxy peers may forward distinct client IPs', async () => {
+    const previousTrustedProxies = process.env.CONTAINERHUB_TRUSTED_PROXIES
+    process.env.CONTAINERHUB_TRUSTED_PROXIES = '127.0.0.1'
+    const server = YogaFastifyServerFactory()
+    server.fastify.get('/status', async (request: {ip: string}) => ({ip: request.ip}))
+    try {
+        const untrusted = await server.fastify.inject({
+            url: '/status', remoteAddress: '198.51.100.20',
+            headers: {'x-forwarded-for': '203.0.113.77'}
+        })
+        assert.equal(untrusted.json().ip, '198.51.100.20')
+        for (let requestNumber = 0; requestNumber < quota; requestNumber++) {
+            const response = await server.fastify.inject({
+                url: '/status', remoteAddress: '127.0.0.1',
+                headers: {'x-forwarded-for': '198.51.100.10'}
+            })
+            assert.equal(response.statusCode, 200)
+            assert.equal(response.json().ip, '198.51.100.10')
+        }
+        const throttled = await server.fastify.inject({
+            url: '/status', remoteAddress: '127.0.0.1',
+            headers: {'x-forwarded-for': '198.51.100.10'}
+        })
+        assert.equal(throttled.statusCode, 429)
+        const otherClient = await server.fastify.inject({
+            url: '/status', remoteAddress: '127.0.0.1',
+            headers: {'x-forwarded-for': '198.51.100.11'}
+        })
+        assert.equal(otherClient.statusCode, 200)
+        assert.equal(otherClient.json().ip, '198.51.100.11')
+    } finally {
+        await server.fastify.close()
+        if (previousTrustedProxies === undefined) delete process.env.CONTAINERHUB_TRUSTED_PROXIES
+        else process.env.CONTAINERHUB_TRUSTED_PROXIES = previousTrustedProxies
+    }
+})
