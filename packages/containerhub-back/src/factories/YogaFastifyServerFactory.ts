@@ -2,6 +2,7 @@ import type {FastifySchema, RouteOptions} from 'fastify'
 import {apiKeyMiddleware, jwtMiddleware, rbacMiddleware, UserRoutes, RoleRoutes, TenantRoutes, UserSessionRoutes, UserLoginFailRoutes, UserApiKeyRoutes} from '@drax/identity-back'
 import swagger from '@fastify/swagger'
 import swaggerUi from '@fastify/swagger-ui'
+import rateLimit from '@fastify/rate-limit'
 import websocket from '@fastify/websocket'
 import {ServiceRoutes} from '../modules/services/routes/ServiceRoutes.js'
 import {SettingsRoutes} from '../modules/settings/routes/SettingsRoutes.js'
@@ -91,6 +92,11 @@ function isTerminalWebSocketRequest(request: {headers: Record<string, string | s
 
 export default function YogaFastifyServerFactory() {
     const server = new YogaFastifyServer(typeDefs, resolvers)
+    server.fastify.register(websocket)
+    server.fastify.register(rateLimit, {global: false, max: 300, timeWindow: '1 minute'})
+    server.fastify.after(() => {
+        server.fastify.addHook('onRequest', (request: any, reply: any) => server.fastify.rateLimit()(request, reply))
+    })
     server.fastify.register(swagger, {
         openapi: {
             openapi: '3.0.3',
@@ -109,7 +115,6 @@ export default function YogaFastifyServerFactory() {
         uiConfig: {docExpansion: 'list', deepLinking: false}
     })
     server.fastify.register(multipart)
-    server.fastify.register(websocket)
     server.fastify.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req: any, body: any, done: any) => {
         done(null, body)
     })
