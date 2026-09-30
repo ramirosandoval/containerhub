@@ -2,43 +2,121 @@
 
 Este documento detalla el ciclo de vida de empaquetado, distribución y despliegue del proyecto en entornos productivos mediante Docker Swarm.
 
-## 1. Construcción de imágenes
-
-Desde la raíz del monorepo, elige referencias versionadas para **las dos**
-imágenes. La aplicación (backend y SPA) y monitoring reutilizan la misma imagen;
-el agente tiene la suya. Reemplaza `REGISTRY` y `VERSION` por valores reales
-del entorno; no reutilices `latest` como identificador de una versión.
+La aplicación (backend y SPA) y monitoring reutilizan la misma imagen;
+el agente tiene la suya.
 
 ```bash
-export CONTAINERHUB_IMAGE=REGISTRY/containerhub:VERSION
-export CONTAINERHUB_AGENT_IMAGE=REGISTRY/containerhub-agent:VERSION
-docker build --target application -t "$CONTAINERHUB_IMAGE" .
-docker build -f packages/containerhub-agent/Dockerfile -t "$CONTAINERHUB_AGENT_IMAGE" .
+docker build --target application -t sndregistry.sondeosglobal.com/dockerway/containerhub:244 .
+docker build -f packages/containerhub-agent/Dockerfile -t sndregistry.sondeosglobal.com/dockerway/containerhub-agent:244 .
 ```
-
-## 2. Distribución de imágenes
-
-`docker stack deploy` no construye la imagen: [Docker muestra que ignora
-`build`](https://docs.docker.com/engine/swarm/stack-deploy/#deploy-the-stack-to-the-swarm).
-Para un Swarm multinodo, publica ambas imágenes en un registry accesible desde
-manager y workers (o cárgalas explícitamente en **cada** nodo elegible):
 
 ```bash
-docker push "$CONTAINERHUB_IMAGE"
-docker push "$CONTAINERHUB_AGENT_IMAGE"
+docker push sndregistry.sondeosglobal.com/dockerway/containerhub:244
+docker push sndregistry.sondeosglobal.com/dockerway/containerhub-agent:244
 ```
 
-Si el registry es privado, autentica los nodos y usa
-`docker stack deploy --with-registry-auth` en el paso de despliegue.
+## Despliegue desde Docker DevOps
 
-## 3. Despliegue manual en Docker Swarm
+Esta es la ruta comprobada en el Swarm local: Docker DevOps guarda las fichas de
+los servicios, envía el despliegue a Docker Fortes y Fortes crea los servicios
+en Swarm. Las capturas muestran el entorno local
+`probe_fortes_20260928_182701` con imágenes `:test`; para otro entorno,
+selecciona las etiquetas **publicadas para ese entorno**, no copies `:test`
+como versión de producción. La pantalla de éxito confirma la solicitud de
+creación; comprueba también las tareas y la aplicación antes de darla por buena.
+
+### Preparación
+
+1. Publica las imágenes de aplicación/agente en un registry accesible desde
+   el manager y los workers. En las capturas ambas etiquetas `:test` estaban
+   publicadas; los comandos anteriores muestran otra versión de ejemplo
+   (`:244`). Comprueba las referencias exactas que vas a elegir:
+
+   ```bash
+   docker manifest inspect sndregistry.sondeosglobal.com/dockerway/containerhub:test >/dev/null
+   docker manifest inspect sndregistry.sondeosglobal.com/dockerway/containerhub-agent:test >/dev/null
+   ```
+
+2. Ten ya configurados el Environment de Docker DevOps con acceso a Docker
+   Fortes, la red overlay `dockerway_default`, Mongo y Vault accesibles desde
+   las tareas. Comprueba que el **Docker secret externo** existe con
+   `docker secret inspect containerhub-vault-client-key --format '{{.Spec.Name}}'`.
+   Su creación es una operación manual del administrador, descrita en
+   [Preparación de secretos en Vault](#preparación-de-secretos-en-vault):
+   configurar su nombre en DevOps **no** lo crea ni copia su valor.
+3. Prepara `/storage`, `/logs` y `/localdata` en los nodos donde correrán
+   aplicación y agente. Verifica que Docker Fortes en ejecución admite
+   referencias a secrets: una versión anterior puede guardar el nombre en
+   DevOps y aun así crear el servicio sin `ContainerSpec.Secrets`.
+
+### Configurar y desplegar las tres fichas
+
+En **Plataforma → Stack**, usa `containerhub`; en **Plantillas de Servicio**,
+crea o selecciona `containerhub`, `containerhub-agent` y
+`containerhub-monitoring`. En **Servicios**, configura una ficha por plantilla
+para el Environment elegido:
+
+| Ficha | Modo y ubicación | Imagen y comando | Ajustes necesarios |
+| --- | --- | --- | --- |
+| `containerhub` | Replicado, 1, `node.role == manager` | Imagen de aplicación; `Comando` vacío | Puerto `9998 → 9998` en este entorno; socket Docker y binds `/storage`, `/logs`, `/localdata`; red `dockerway_default`; `DRAX_MONGO_URI`, URL de Vault y `CONTAINERHUB_VAULT_CLIENT_KEY_FILE=/run/secrets/containerhub-vault-client-key`; Docker secret `containerhub-vault-client-key`. |
+| `containerhub-agent` | Global, `node.role == worker` y `node.platform.os == linux` | Imagen de agente; `Comando` vacío | Socket Docker y los mismos tres binds y `CONTAINERHUB_HOST_VOLUME_ROOTS` que la aplicación. No publica puerto ni necesita la clave de Vault. |
+| `containerhub-monitoring` | Replicado, 1, `node.role == manager` | **Misma imagen de aplicación**; `Comando=containerhub-monitoring` | Socket Docker, red `dockerway_default`, URI de Mongo, URL de Vault, ruta del archivo de clave y Docker secret `containerhub-vault-client-key`. No publica puerto. |
+
+El stack `containerhub` añade además la red interna `containerhub_default`
+y los alias de los servicios. **Docker secrets** contiene solo el *nombre* del
+secret existente; la variable con la ruta del archivo no adjunta el secret.
+No pongas contraseñas ni API keys en las variables de estas fichas y no
+expongas sus valores en las capturas. Las credenciales de conexión de DevOps
+pertenecen al Environment, con acceso restringido.
+
+![Ficha de la aplicación con el nombre del Docker secret, sin mostrar su valor](screenshots/devops-app-secret-configured.png)
+
+En **Servicios**, abre **Desplegar** para el agente, selecciona la etiqueta
+publicada y pulsa **Desplegar**. Repite para la aplicación y monitoring. Si ya
+existen, el diálogo ofrece **Actualizar**. Un aviso de diferencias con la
+plantilla no impide el despliegue: revisa los valores efectivos de la ficha
+(en particular puertos, mounts, redes y secrets) antes de continuar.
+
+![Agente creado desde Docker DevOps](screenshots/devops-agent-deployed.png)
+
+![Aplicación creada desde Docker DevOps con referencia al secret](screenshots/devops-app-deployed.png)
+
+### Verificar el resultado
+
+Pulsa **Consultar** en las tres filas de Servicios; **Activo** es el estado
+mostrado por DevOps en este despliegue. Después, desde un manager, comprueba
+el resultado real de Swarm sin mostrar valores de secretos:
+
+```bash
+docker service ls --filter label=com.docker.stack.namespace=containerhub
+docker service ps containerhub_containerhub
+docker service ps containerhub_containerhub-agent
+docker service ps containerhub_containerhub-monitoring
+docker service inspect containerhub_containerhub --format '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{println .SecretName}}{{end}}'
+docker service inspect containerhub_containerhub-monitoring --format '{{range .Spec.TaskTemplate.ContainerSpec.Secrets}}{{println .SecretName}}{{end}}'
+curl -fsS -o /dev/null -w '%{http_code}\n' http://localhost:9998/status
+```
+
+En la comprobación local, las tres tareas estaban `Running` (`1/1` cada
+servicio), el agente estaba en el worker `nodeVm`, los dos servicios que leen
+Vault referenciaban `containerhub-vault-client-key` y `/status` devolvió
+`200`. Por último, se inició sesión en ContainerHub y **Nodes** mostró los
+dos nodos y el agente del worker. Esto comprueba el arranque y la lectura de
+nodos; **no** comprueba el aprovisionamiento de archivos ni la recogida de
+histórico de monitoring.
+
+![Tres servicios consultados como activos en Docker DevOps](screenshots/devops-services-active.png)
+
+![ContainerHub autenticado: manager, worker y agente del worker](screenshots/containerhub-nodes-running.png)
+
+## Despliegue manual en Docker Swarm
 
 El stack de ejemplo no es requisito operativo: los tres servicios se pueden desplegar de forma independiente. Conserva estos roles:
 
 | Servicio | Proceso y placement | Puertos y mounts |
 | --- | --- | --- |
-| `containerhub` | `node packages/containerhub-back/dist/index.js` en un manager | publica la API; monta Docker socket, datos y los roots que docker-devops aprovisiona |
-| `containerhub-agent` | `node packages/containerhub-agent/dist/index.js` global en workers | no publica puerto; monta Docker socket, datos y exactamente los mismos roots de host |
+| `containerhub` | `node packages/containerhub-back/dist/index.js` en un manager | publica la API; monta Docker socket y los roots que docker-devops aprovisiona |
+| `containerhub-agent` | `node packages/containerhub-agent/dist/index.js` global en workers | no publica puerto; monta Docker socket y exactamente los mismos roots de host |
 | `containerhub-monitoring` | `containerhub-monitoring` desde la misma imagen/tag de `containerhub`, en un manager | no publica puerto; no necesita roots de provisioning |
 
 En Docker DevOps, deja vacío `Comando` para la aplicación y configura
@@ -66,19 +144,17 @@ tres mounts, pero reduce el allowlist de la aplicación a `/storage` mientras
 el agente conserva los tres. Si cambias los roots, verifica ambos allowlists
 y los mounts en la configuración interpolada antes de desplegar.
 
-## 4. Despliegue por stack (local/producción)
+## Alternativa: despliegue por fichero docker compose
 
-El archivo `docker-compose.yml` (stack) provisto en la raíz del proyecto está preparado para el entorno Swarm. Utiliza restricciones de ubicación (`node.role == manager` para el backend y `node.role == worker` en modo global para los agentes).
+El archivo `docker-compose.yml` utiliza restricciones de ubicación (`node.role == manager` para el backend y `node.role == worker` en modo global para los agentes).
 
 Antes de desplegar, selecciona explícitamente la base y la red Mongo del
-entorno. El stack **no** crea Mongo ni esa red: por defecto usa la base
+entorno. Por defecto usa la base
 `containerhub` en `mongodb://mongo:27017/containerhub` y la red externa
-`dockerway_default`. Docker Fortes usa `incartainer`; compartir el servidor
-Mongo no demuestra que ambos esquemas de usuarios sean compatibles. No
-apuntes a `incartainer` sin verificar esa compatibilidad y sus datos.
+`dockerway_default`.
 
 Para un stack **dedicado** que conviva en el puerto 9998 (Fortes usa 9999),
-además de las dos variables de imagen del paso 1, sustituye estos ejemplos por
+además de seleccionar las dos imágenes, sustituye estos ejemplos por
 las direcciones, base y red reales:
 
 ```bash
@@ -90,26 +166,12 @@ export CONTAINERHUB_VAULT_URL=https://vault.example.com
 ```
 
 `CONTAINERHUB_PORT` controla el listener, el target y el published port.
-`CONTAINERHUB_ORIGIN` debe ser el origen exacto que abrirá el navegador; el
-valor por defecto del stack es `http://localhost:9998`, no la URL pública.
-Termina TLS en el reverse proxy/ingress para accesos fuera de una red de
-prueba aislada. El puerto de la aplicación se publica en modo `host` en el
-manager; limita el acceso directo con la red/firewall del entorno. No envíes
-API keys ni configuración sensible por HTTP en redes compartidas. Vault debe
-ser alcanzable desde las tareas: `localhost` dentro del contenedor no es el
-manager. App y agente deben usar imágenes accesibles desde sus nodos.
+`CONTAINERHUB_ORIGIN` debe ser el origen exacto que abrirá el navegador;
 
-Antes del corte, medir solicitudes por minuto del navegador, health checks y
-Docker DevOps desde las IP reales. Configura `CONTAINERHUB_TRUSTED_PROXIES` con
-la IP/CIDR del peer reverse proxy/ingress que conecta directamente con Fastify
-(por ejemplo, `10.20.30.0/24` **solo si esa es la red real**); asegúrate de que
-el proxy sobrescribe `X-Forwarded-For` y bloquea acceso directo al puerto host.
-Sin esta variable, los clientes detrás de un único proxy comparten el cupo
-por su IP socket. No usar `true` ni `0.0.0.0/0` como proxy confiable.
-Como el contador está en memoria, antes de aumentar `replicas: 1` necesitarás
-un store distribuido (por ejemplo, Redis) para mantener la cuota global.
-Un 429 en `/status` puede afectar health checks; si ocurre, revisar el límite
-y el origen del tráfico antes de introducir excepciones aprobadas.
+
+El rate limit de la api agrupa por la IP de la conexión, sin confiar en `X-Forwarded-For`; si varios clientes llegan desde una misma IP, comparten el cupo.
+Como el contador está en memoria, antes de aumentar `replicas: 1` se deberia utilizar un store distribuido (por ejemplo, Redis) para mantener la cuota global.
+Un 429 en `/status` puede afectar health checks; si ocurre, revisar el límite y el origen del tráfico antes de introducir excepciones aprobadas.
 
 Antes de desplegar, verifica en el manager sin imprimir secretos ni toda la
 configuración interpolada:
@@ -132,8 +194,10 @@ El bootstrap está deshabilitado por defecto. Para habilitarlo, define explícit
 ### Preparación de secretos en Vault
 
 Desde el frontend de Vault, crea el cliente `containerhub` con
-`encryptResponse=false` y concédele acceso a `containerhub-jwt` y
-`containerhub-api-key`. Para que ContainerHub pueda consultar Vault, crea
+`encryptResponse=false` y concédele acceso a `containerhub-jwt`,
+`containerhub-api-key` y `containerhub-gitlab-token`. Guarda en este último
+el token de acceso a GitLab; solo la aplicación lo solicita durante el arranque.
+Si Vault no lo entrega, la aplicación no arranca. Para consultar Vault, crea
 **un Docker secret con la clave del cliente de Vault** una sola vez por clúster
 Swarm, desde un manager:
 
@@ -259,26 +323,6 @@ el login, exporta `CONTAINERHUB_BOOTSTRAP_ENABLED=false`, ejecuta
 mismo stack dedicado. Exportar variables en una shell **sin** redesplegar no
 cambia un servicio ya existente; el cambio dirigido anterior sí lo hace.
 
-### Ejecución del despliegue
-
-Desde el manager, despliega **un stack dedicado**, no el stack compartido
-`dockerway`: esta definición parcial no incluye sus demás servicios. Usa las
-variables exportadas en los pasos anteriores:
-
-```bash
-docker stack deploy -c docker-compose.yml containerhub
-docker stack services containerhub
-docker service ps containerhub_containerhub-agent
-```
-
-Si el registry requiere credenciales, añade `--with-registry-auth` a
-`docker stack deploy`. Deben correr la aplicación y monitoring en el manager
-y una tarea del agente por cada worker Linux `Ready`. Abre
-`$CONTAINERHUB_ORIGIN`, inicia sesión con un usuario existente o con el
-bootstrap explícito y verifica Nodes. Para probar el camino remoto, hace
-falta una tarea real en un worker distinto: no basta con `docker stack config`
-ni con que la tarea del manager esté `Running`.
-
 ### Integración con Docker DevOps
 
 1. Despliega ContainerHub en paralelo y crea un usuario técnico con un rol que contenga solamente `DOCKER_VIEW`, `DOCKER_CONFIGURATION_VIEW`, `DOCKER_CREATE`, `DOCKER_UPDATE`, `DOCKER_REMOVE`, `DOCKER_NODES_FETCH` y `DOCKER_NETWORK_VIEW`.
@@ -291,18 +335,10 @@ ni con que la tarea del manager esté `Running`.
 
 ---
 
-## 5. Transporte interno backend-agent
+## Transporte interno backend-agent
 
 El stack de compatibilidad usa HTTP/WS sin mTLS entre el backend y el agente
 para mantener la topología aceptada de Docker Fortes y evitar infraestructura
 adicional en esta sustitución. Es un riesgo aceptado para este alcance, no una
 garantía de autenticación o cifrado del canal. [Docker documenta que los datos
 de aplicación en overlay no se cifran por defecto](https://docs.docker.com/engine/swarm/networking/#encryption).
-
-El puerto 9997 del agente debe permanecer únicamente en la red overlay
-privada: no lo publiques en el host ni lo expongas fuera del Swarm. App y
-agente deben compartir esa overlay y los mismos roots/bind mounts. No ejecutes
-`deploy-remote-worker-proof.sh init` como paso del stack normal: prepara
-certificados para un despliegue mTLS **distinto**. Si más adelante se exige
-autenticación fuerte del agente, trátala como un proyecto de infraestructura
-separado con identidad de workload y despliegue coordinado en todos los nodos.

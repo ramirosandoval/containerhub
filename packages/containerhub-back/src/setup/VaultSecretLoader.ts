@@ -54,6 +54,8 @@ export async function loadContainerHubSecretsFromVault(
     const configuredVaultSecrets = [...requiredVaultSecrets]
     const bootstrapPasswordIdentifier = environment.CONTAINERHUB_VAULT_BOOTSTRAP_PASSWORD_SECRET_ID?.trim()
     if (bootstrapPasswordIdentifier) configuredVaultSecrets.push([bootstrapPasswordIdentifier, 'CONTAINERHUB_BOOTSTRAP_PASSWORD'])
+    const gitLabTokenIdentifier = environment.CONTAINERHUB_VAULT_GITLAB_TOKEN_SECRET_ID?.trim()
+    if (gitLabTokenIdentifier) configuredVaultSecrets.push([gitLabTokenIdentifier, 'GITLAB_TOKEN'])
 
     const resolvedSecrets = await Promise.all(configuredVaultSecrets.map(async ([identifier, environmentVariable]) => [
         environmentVariable,

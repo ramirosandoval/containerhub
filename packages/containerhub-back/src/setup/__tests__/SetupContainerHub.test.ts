@@ -105,7 +105,8 @@ test('loads Vault secrets before validating the worker runtime', async () => {
     await writeFile(clientKeyFile, 'test-vault-client-key')
     const fetchMock = mock.method(globalThis, 'fetch', async (input: Parameters<typeof fetch>[0]) => {
         const identifier = new URL(String(input)).pathname.split('/').at(-1)
-        const secret = identifier === 'containerhub-jwt' ? 'test-only-secret' : 'test-only-api-key-secret'
+        const secret = identifier === 'containerhub-jwt' ? 'test-only-secret'
+            : identifier === 'containerhub-gitlab-token' ? 'test-only-gitlab-token' : 'test-only-api-key-secret'
         return new Response(JSON.stringify({identifier, secret}))
     })
     try {
@@ -119,12 +120,14 @@ test('loads Vault secrets before validating the worker runtime', async () => {
             CONTAINERHUB_VAULT_URL: 'http://vault.example:5000',
             CONTAINERHUB_VAULT_CLIENT_ID: 'containerhub',
             CONTAINERHUB_VAULT_CLIENT_KEY_FILE: clientKeyFile,
+            CONTAINERHUB_VAULT_GITLAB_TOKEN_SECRET_ID: 'containerhub-gitlab-token',
             NODE_ENV: 'test'
         })
         await initializeContainerHubRuntime()
-        assert.equal(fetchMock.mock.callCount(), 2)
+        assert.equal(fetchMock.mock.callCount(), 3)
         assert.equal(process.env.DRAX_JWT_SECRET, 'test-only-secret')
         assert.equal(process.env.DRAX_APIKEY_SECRET, 'test-only-api-key-secret')
+        assert.equal(process.env.GITLAB_TOKEN, 'test-only-gitlab-token')
     } finally {
         mock.restoreAll()
         for (const key of Object.keys(process.env)) {
@@ -164,20 +167,18 @@ test('rejects startup when the API-key secret reuses the JWT secret', () => {
     )
 })
 
-test('requires the browser terminal origin in production', () => {
-    assert.throws(
-        () => validateContainerHubEnvironment({...validMongoEnvironment, NODE_ENV: 'production'}),
-        /TERMINAL_ALLOWED_ORIGIN must be configured as an HTTP\(S\) origin in production/
-    )
-    assert.doesNotThrow(() => validateContainerHubEnvironment({
-        ...validMongoEnvironment,
-        NODE_ENV: 'production',
-        TERMINAL_ALLOWED_ORIGIN: 'https://containerhub.example.com'
-    }))
+test('accepts an omitted or HTTP(S) browser terminal origin in production', () => {
+    for (const configuredOrigin of [undefined, '', '   ', 'http://containerhub.example.com', 'https://containerhub.example.com']) {
+        assert.doesNotThrow(() => validateContainerHubEnvironment({
+            ...validMongoEnvironment,
+            NODE_ENV: 'production',
+            TERMINAL_ALLOWED_ORIGIN: configuredOrigin
+        }))
+    }
     for (const invalidOrigin of ['ftp://containerhub.example.com', 'https://containerhub.example.com/path', 'https://user:password@containerhub.example.com']) {
         assert.throws(
             () => validateContainerHubEnvironment({...validMongoEnvironment, NODE_ENV: 'production', TERMINAL_ALLOWED_ORIGIN: invalidOrigin}),
-            /TERMINAL_ALLOWED_ORIGIN must be configured as an HTTP\(S\) origin in production/
+            /TERMINAL_ALLOWED_ORIGIN must be an HTTP\(S\) origin when configured/
         )
     }
 })

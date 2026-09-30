@@ -707,7 +707,7 @@ Evidence: legacy `DockerAgent.js`, `AgentWsManager.js`, monitorization managers 
 
 **USER CAPABILITIES / BACKEND CAPABILITIES**
 
-- Legacy fans folder creation to all node agents and writes arbitrary backend-host files. Current retains REST endpoints but confines and awaits writes below `DOCKER_DATA_PATH`.
+- Legacy fans folder creation to all node agents and writes arbitrary backend-host files. Current retains REST endpoints but requires absolute paths confined to `CONTAINERHUB_HOST_VOLUME_ROOTS` and awaits writes.
 
 **DATA / AUTHORIZATION**
 

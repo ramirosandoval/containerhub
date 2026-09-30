@@ -62,11 +62,26 @@ test('empty file provisioning succeeds without contacting an unavailable worker'
     assert.deepEqual(await createFiles([]), {message: 'File successfully created!'})
 })
 
-test('local provisioning stays inside Docker data and cannot overwrite its SQLite database', async () => {
+test('local provisioning rejects relative host paths', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'containerhub-absolute-'))
+    const previousRoots = process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
+    process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = root
+    try {
+        await assert.rejects(createHostFile('relative', 'app.txt', 'content'), /absolute|Invalid host path/)
+    } finally {
+        if (previousRoots === undefined) delete process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
+        else process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = previousRoots
+        await rm(root, {recursive: true, force: true})
+    }
+})
+
+test('local provisioning stays inside allowed roots and cannot overwrite its configured SQLite database', async () => {
     const root = await mkdtemp(join(tmpdir(), 'containerhub-data-'))
     const outside = await mkdtemp(join(tmpdir(), 'containerhub-outside-'))
-    const previousRoot = process.env.DOCKER_DATA_PATH
-    process.env.DOCKER_DATA_PATH = root
+    const previousRoots = process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
+    const previousSqliteFile = process.env.DRAX_SQLITE_FILE
+    process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = root
+    process.env.DRAX_SQLITE_FILE = join(root, 'containerhub.sqlite')
     useLocalNode = true
     try {
         await symlink(outside, join(root, 'escape'))
@@ -74,26 +89,25 @@ test('local provisioning stays inside Docker data and cannot overwrite its SQLit
         await writeFile(join(root, 'containerhub.sqlite'), 'database')
         await symlink(join(root, 'containerhub.sqlite'), join(root, 'database-alias'))
         await link(join(root, 'containerhub.sqlite'), join(root, 'database-hardlink'))
-        await assert.rejects(createFiles([{hostPath: 'escape', fileName: 'outside.txt', fileContent: 'content'}]), /Invalid host path/)
-        await assert.rejects(createFiles([{hostPath: 'dangling-escape', fileName: 'outside.txt', fileContent: 'content'}]), /Invalid host path/)
-        await assert.rejects(createFiles([{hostPath: '.', fileName: 'containerhub.sqlite', fileContent: 'content'}]), /database file/)
-        await assert.rejects(createFiles([{hostPath: '.', fileName: 'database-alias', fileContent: 'content'}]), /database file/)
-        await assert.rejects(createFiles([{hostPath: '.', fileName: 'database-hardlink', fileContent: 'content'}]), /database file/)
+        await assert.rejects(createFiles([{hostPath: join(root, 'escape'), fileName: 'outside.txt', fileContent: 'content'}]), /Invalid host path/)
+        await assert.rejects(createFiles([{hostPath: join(root, 'dangling-escape'), fileName: 'outside.txt', fileContent: 'content'}]), /Invalid host path/)
+        await assert.rejects(createFiles([{hostPath: root, fileName: 'containerhub.sqlite', fileContent: 'content'}]), /database file/)
+        await assert.rejects(createFiles([{hostPath: root, fileName: 'database-alias', fileContent: 'content'}]), /database file/)
+        await assert.rejects(createFiles([{hostPath: root, fileName: 'database-hardlink', fileContent: 'content'}]), /database file/)
         assert.equal(await readFile(join(root, 'containerhub.sqlite'), 'utf8'), 'database')
     } finally {
-        if (previousRoot === undefined) delete process.env.DOCKER_DATA_PATH
-        else process.env.DOCKER_DATA_PATH = previousRoot
+        if (previousRoots === undefined) delete process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
+        else process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = previousRoots
+        if (previousSqliteFile === undefined) delete process.env.DRAX_SQLITE_FILE
+        else process.env.DRAX_SQLITE_FILE = previousSqliteFile
         await Promise.all([rm(root, {recursive: true, force: true}), rm(outside, {recursive: true, force: true})])
     }
 })
 
 test('legacy docker-devops host paths are provisioned at their configured host-volume root', async () => {
-    const dockerDataRoot = await mkdtemp(join(tmpdir(), 'containerhub-data-'))
     const hostVolumeRoot = await mkdtemp(join(tmpdir(), 'containerhub-host-volume-'))
-    const previousDockerDataRoot = process.env.DOCKER_DATA_PATH
     const previousHostVolumeRoots = process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
     const hostPath = join(hostVolumeRoot, 'multichannel', 'mc-web-vue3')
-    process.env.DOCKER_DATA_PATH = dockerDataRoot
     process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = hostVolumeRoot
     useLocalNode = true
     try {
@@ -107,14 +121,9 @@ test('legacy docker-devops host paths are provisioned at their configured host-v
 
         assert.equal(await readFile(join(hostPath, 'config.json'), 'utf8'), '{"source":"docker-devops"}')
     } finally {
-        if (previousDockerDataRoot === undefined) delete process.env.DOCKER_DATA_PATH
-        else process.env.DOCKER_DATA_PATH = previousDockerDataRoot
         if (previousHostVolumeRoots === undefined) delete process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
         else process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = previousHostVolumeRoots
-        await Promise.all([
-            rm(dockerDataRoot, {recursive: true, force: true}),
-            rm(hostVolumeRoot, {recursive: true, force: true})
-        ])
+        await rm(hostVolumeRoot, {recursive: true, force: true})
     }
 })
 
@@ -122,9 +131,7 @@ test('local provisioning rejects an existing FIFO without waiting for a reader',
     const root = await mkdtemp(join(tmpdir(), 'containerhub-local-fifo-'))
     const fifo = join(root, 'blocked.fifo')
     execFileSync('mkfifo', [fifo])
-    const previousDockerDataPath = process.env.DOCKER_DATA_PATH
     const previousHostVolumeRoots = process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
-    process.env.DOCKER_DATA_PATH = root
     process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = root
     const pending = createHostFile(root, 'blocked.fifo', 'content')
     let timer: NodeJS.Timeout | undefined
@@ -143,8 +150,6 @@ test('local provisioning rejects an existing FIFO without waiting for a reader',
             await assert.rejects(createHostFile(root, 'blocked.fifo', 'content'), /regular file/)
         } finally {
             await reader.close()
-            if (previousDockerDataPath === undefined) delete process.env.DOCKER_DATA_PATH
-            else process.env.DOCKER_DATA_PATH = previousDockerDataPath
             if (previousHostVolumeRoots === undefined) delete process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
             else process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = previousHostVolumeRoots
             await rm(root, {recursive: true, force: true})
@@ -154,21 +159,17 @@ test('local provisioning rejects an existing FIFO without waiting for a reader',
 
 test('local provisioning creates nested folders and replaces an existing file', async () => {
     const hostRoot = await mkdtemp(join(tmpdir(), 'containerhub-local-provisioning-'))
-    const previousDockerDataPath = process.env.DOCKER_DATA_PATH
     const previousHostVolumeRoots = process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
-    process.env.DOCKER_DATA_PATH = hostRoot
     process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = hostRoot
     useLocalNode = true
     try {
-        await createFolders(['nested/config'])
+        await createFolders([join(hostRoot, 'nested', 'config')])
         await writeFile(join(hostRoot, 'nested', 'config', 'app.txt'), 'previous content')
         assert.deepEqual(await createFiles([{
-            hostPath: 'nested/config', fileName: 'app.txt', fileContent: 'new content'
+            hostPath: join(hostRoot, 'nested', 'config'), fileName: 'app.txt', fileContent: 'new content'
         }]), {message: 'File successfully created!'})
         assert.equal(await readFile(join(hostRoot, 'nested', 'config', 'app.txt'), 'utf8'), 'new content')
     } finally {
-        if (previousDockerDataPath === undefined) delete process.env.DOCKER_DATA_PATH
-        else process.env.DOCKER_DATA_PATH = previousDockerDataPath
         if (previousHostVolumeRoots === undefined) delete process.env.CONTAINERHUB_HOST_VOLUME_ROOTS
         else process.env.CONTAINERHUB_HOST_VOLUME_ROOTS = previousHostVolumeRoots
         await rm(hostRoot, {recursive: true, force: true})

@@ -6,8 +6,7 @@ export default class YogaFastifyServer {
     private yoga: any
 
     constructor(typeDefs: any, resolvers: any) {
-        const trustedProxies = process.env.CONTAINERHUB_TRUSTED_PROXIES?.trim()
-        this.fastify = Fastify({logger: true, trustProxy: trustedProxies || false})
+        this.fastify = Fastify({logger: true})
         this.fastify.setValidatorCompiler(() => () => true)
         this.yoga = createYoga({
             schema: createSchema({typeDefs, resolvers}),

@@ -60,11 +60,11 @@ ContainerHub uses the current Drax environment names directly:
 | `CONTAINERHUB_VAULT_CLIENT_ID` | when Vault is configured | Vault client identifier; the stack defaults to `containerhub` |
 | `CONTAINERHUB_VAULT_CLIENT_KEY_FILE` | when Vault is configured | In-container path containing the Vault client key; the Swarm stack sets `/run/secrets/containerhub-vault-client-key` |
 | `CONTAINERHUB_VAULT_BOOTSTRAP_PASSWORD_SECRET_ID` | when bootstrap is enabled | Optional Vault identifier loaded into `CONTAINERHUB_BOOTSTRAP_PASSWORD` |
+| `CONTAINERHUB_VAULT_GITLAB_TOKEN_SECRET_ID` | for GitLab in the Swarm stack | Vault identifier loaded into `GITLAB_TOKEN`; the stack uses `containerhub-gitlab-token` only for the app |
 | `DRAX_JWT_EXPIRATION` | no | Access-token lifetime; Drax defaults to `1h` |
 | `DRAX_JWT_ISSUER` | no | Access-token issuer; Drax defaults to `DRAX` |
 | `DRAX_PORT` | no | Backend port; ContainerHub defaults to `9998` |
-| `CONTAINERHUB_TRUSTED_PROXIES` | no | Lista de IP/CIDR de proxies confiables separados por comas; vacío = no confiar en `X-Forwarded-For` |
-| `TERMINAL_ALLOWED_ORIGIN` | in production | Exact browser origin allowed to open terminal WebSockets, for example `https://containerhub.example.com` |
+| `TERMINAL_ALLOWED_ORIGIN` | no | Exact browser origin allowed to open terminal WebSockets (`http://` or `https://`); without it, terminal WebSockets are denied in production |
 | `CONTAINERHUB_BOOTSTRAP_ENABLED` | no | Explicit initial-user opt-in: `true` or `false`; omitted defaults to `false` |
 | `CONTAINERHUB_BOOTSTRAP_NAME` | when bootstrap is enabled | Initial user's display name |
 | `CONTAINERHUB_BOOTSTRAP_USERNAME` | when bootstrap is enabled | Initial user's login name |
@@ -78,7 +78,8 @@ cuota de 300 solicitudes por minuto e IP cliente. Al excederla, la respuesta
 HTTP es 429 con `Retry-After`. Los mensajes dentro de un WebSocket ya abierto
 no son solicitudes HTTP y no consumen cuota. El contador vive en memoria de
 cada proceso: reiniciar el backend reinicia su contador. API keys distintas
-desde una misma IP comparten la cuota.
+desde una misma IP de conexión comparten la cuota; no se confía en cabeceras
+`X-Forwarded-For` enviadas por clientes.
 
 Startup fails before database connection or bootstrap work when a required
 value is missing. `DRAX_JWT_SECRET` and `DRAX_APIKEY_SECRET` deliberately have

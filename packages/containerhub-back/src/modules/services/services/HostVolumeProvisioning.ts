@@ -11,7 +11,7 @@ function configuredHostVolumeRoots(): string[] {
         ?.split(',')
         .map((root) => root.trim())
         .filter(Boolean)
-    const roots = configuredRoots?.length ? configuredRoots : [process.env.DOCKER_DATA_PATH?.trim() ?? '']
+    const roots = configuredRoots ?? []
     if (!roots.length || roots.some((root) => !path.isAbsolute(root))) {
         throw new Error('CONTAINERHUB_HOST_VOLUME_ROOTS must contain absolute paths')
     }
@@ -45,24 +45,13 @@ async function rejectSymlinkComponents(root: string, target: string): Promise<vo
     }
 }
 
-function protectedDatabasePaths(): string[] {
-    const dockerDataPath = process.env.DOCKER_DATA_PATH?.trim()
-    const databasePaths = [
-        process.env.DRAX_SQLITE_FILE?.trim(),
-        dockerDataPath && path.join(dockerDataPath, 'containerhub.sqlite')
-    ].filter((databasePath): databasePath is string => Boolean(databasePath && path.isAbsolute(databasePath)))
-    return [...new Set(databasePaths.map((databasePath) => path.resolve(databasePath)))]
-}
-
-async function isDatabaseFile(target: string, databasePaths: string[]): Promise<boolean> {
-    for (const databasePath of databasePaths) {
-        if (target === databasePath) return true
-        try {
-            const [targetStats, databaseStats] = await Promise.all([stat(target), stat(databasePath)])
-            if (targetStats.dev === databaseStats.dev && targetStats.ino === databaseStats.ino) return true
-        } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-        }
+async function isDatabaseFile(target: string, databasePath: string): Promise<boolean> {
+    if (target === databasePath) return true
+    try {
+        const [targetStats, databaseStats] = await Promise.all([stat(target), stat(databasePath)])
+        return targetStats.dev === databaseStats.dev && targetStats.ino === databaseStats.ino
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
     }
     return false
 }
@@ -70,16 +59,13 @@ async function isDatabaseFile(target: string, databasePaths: string[]): Promise<
 type SafeDataPath = {root: string; target: string}
 
 async function safeDataPath(hostPath: string, fileName?: string): Promise<SafeDataPath> {
-    const dockerDataPath = process.env.DOCKER_DATA_PATH?.trim()
-    const target = path.isAbsolute(hostPath)
-        ? path.resolve(hostPath, fileName ?? '')
-        : dockerDataPath
-            ? path.resolve(dockerDataPath, hostPath, fileName ?? '')
-            : (() => { throw new Error('DOCKER_DATA_PATH must be configured for relative host paths') })()
+    if (!path.isAbsolute(hostPath)) throw new Error('Host path must be absolute')
+    const target = path.resolve(hostPath, fileName ?? '')
     const root = configuredHostVolumeRoots().find((candidate) => isPathInside(target, candidate))
     if (!root) throw new Error('Invalid host path')
 
-    if (await isDatabaseFile(target, protectedDatabasePaths())) throw new Error('Cannot overwrite ContainerHub database file')
+    const databasePath = process.env.DRAX_SQLITE_FILE?.trim()
+    if (databasePath && await isDatabaseFile(target, path.resolve(databasePath))) throw new Error('Cannot overwrite ContainerHub database file')
 
     const [realRoot, realExistingPath] = await Promise.all([
         realpath(root),
@@ -136,15 +122,6 @@ async function writeSecureFile(root: string, target: string, content: string) {
         }
         const candidate = await file.stat()
         if (!candidate.isFile()) throw new Error('Target must be a regular file')
-        const dockerDataPath = process.env.DOCKER_DATA_PATH?.trim()
-        if (dockerDataPath) {
-            try {
-                const database = await stat(path.resolve(dockerDataPath))
-                if (candidate.dev === database.dev && candidate.ino === database.ino) throw new Error(`Refusing to overwrite ContainerHub database file: ${target}`)
-            } catch (error) {
-                if (!isNodeError(error, 'ENOENT')) throw error
-            }
-        }
         await file.truncate(0)
         await file.writeFile(content)
     } finally {

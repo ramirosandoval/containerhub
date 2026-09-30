@@ -13,16 +13,15 @@ type AgentServerOptions = {
     docker: AgentDocker
     nodeId: string
     https?: {ca: Buffer; cert: Buffer; key: Buffer; requestCert: true; rejectUnauthorized: true}
-    dockerDataPath?: string
     hostVolumeRoots?: string[]
 }
 
-function configuredHostVolumeRoots(environment: AgentEnvironment, dockerDataPath: string): string[] {
+function configuredHostVolumeRoots(environment: AgentEnvironment): string[] {
     const configuredRoots = environment.CONTAINERHUB_HOST_VOLUME_ROOTS
         ?.split(',')
         .map((root) => root.trim())
         .filter(Boolean)
-    const roots = configuredRoots?.length ? configuredRoots : [dockerDataPath]
+    const roots = configuredRoots ?? []
     if (!roots.length || roots.some((root) => !path.isAbsolute(root))) {
         throw new Error('CONTAINERHUB_HOST_VOLUME_ROOTS must contain absolute paths')
     }
@@ -40,7 +39,6 @@ export function readAgentServerConfig(environment: AgentEnvironment) {
     if (secure) for (const variable of fileVariables) if (!environment[variable]?.trim()) throw new Error(`${variable} is required when agent mTLS is configured`)
     const port = Number(environment.CONTAINERHUB_AGENT_PORT ?? 9997)
     if (!Number.isInteger(port) || port < 1 || port > 65_535) throw new Error('CONTAINERHUB_AGENT_PORT must be a valid TCP port')
-    const dockerDataPath = environment.DOCKER_DATA_PATH?.trim() || '/var/lib/containerhub'
     return {
         port,
         nodeId: environment.NODE_ID!,
@@ -49,13 +47,12 @@ export function readAgentServerConfig(environment: AgentEnvironment) {
             certificateFile: environment.CONTAINERHUB_AGENT_SERVER_CERT_FILE!,
             keyFile: environment.CONTAINERHUB_AGENT_SERVER_KEY_FILE!
         } : {}),
-        dockerDataPath,
-        hostVolumeRoots: configuredHostVolumeRoots(environment, dockerDataPath)
+        hostVolumeRoots: configuredHostVolumeRoots(environment)
     }
 }
 
 export function buildAgentServer({
-    docker, nodeId, https, dockerDataPath = '/var/lib/containerhub', hostVolumeRoots = [dockerDataPath]
+    docker, nodeId, https, hostVolumeRoots = []
 }: AgentServerOptions) {
     const server = (https ? Fastify({https}) : Fastify()) as FastifyInstance
     server.register(terminalRoutes, {docker, nodeId, secure: Boolean(https)})
@@ -77,7 +74,7 @@ export function buildAgentServer({
         stats: await docker.getContainer(request.params.containerId).stats({stream: false})
     }))
 
-    registerAgentProvisioningRoutes(server, dockerDataPath, hostVolumeRoots)
+    registerAgentProvisioningRoutes(server, hostVolumeRoots)
 
     return server
 }
@@ -95,7 +92,6 @@ export async function startAgent(environment: AgentEnvironment = process.env): P
         docker: new Docker({socketPath: environment.DOCKER_SOCKET_PATH ?? '/var/run/docker.sock'}),
         nodeId: config.nodeId,
         https,
-        dockerDataPath: config.dockerDataPath,
         hostVolumeRoots: config.hostVolumeRoots
     });
     await server.listen({host: '0.0.0.0', port: config.port})

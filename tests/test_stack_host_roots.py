@@ -33,6 +33,9 @@ class StackHostRootsTest(unittest.TestCase):
                 self.assertTrue(expected_mounts.issubset(bind_mounts), (service_name, bind_mounts))
         monitoring = services["containerhub-monitoring"]
         self.assertNotIn("CONTAINERHUB_HOST_VOLUME_ROOTS", monitoring["environment"])
+        for service in services.values():
+            self.assertNotIn("DOCKER_DATA_PATH", service.get("environment", {}))
+            self.assertFalse(any(mount["target"] == "/var/lib/containerhub" for mount in service["volumes"]))
         self.assertFalse(any(
             mount["type"] == "bind" and mount["source"] in expected_roots
             for mount in monitoring["volumes"]

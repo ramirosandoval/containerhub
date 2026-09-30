@@ -49,7 +49,7 @@ MON-01	Monitoring history	Configuration CRUD/actions	DONE	Drax Mongo/SQLite conf
 MON-02	Task monitoring	Sample worker/history/retention	DONE	Service tasks polling uses agnostic AuditService factory; sample metrics collected per configuration interval; history stored/rendered and purged by retention policy.	Maintain polling and UI history proof
 LIFE-01	Task lifecycle monitoring	Bounded running/absent history	DONE	Implemented with TaskMonitorizationManager and MongoDB	Monitor task creation/deletion
 AGENT-01	Node agent	Shared remote-node transport	DONE	The global DNSRR service ran on ramiro and debianvm with no public ports; both health endpoints accepted the client certificate and rejected no-cert TLS; remote containers, stats and terminal passed	Maintain the global deployment proof; all-node provisioning remains FS-02
-FS-01	Host provisioning	Confined local files/folders	DONE	DOCKER_DATA_PATH confinement and awaited writes	Live filesystem proof
+FS-01	Host provisioning	Confined local files/folders	DONE	Absolute host paths confined to configured roots and awaited writes	Live filesystem proof
 FS-02	Host provisioning	All-node provisioning	DONE	Legacy fans out; current local only	After topology decision
 GL-01	GitLab	Projects/tags	DONE	Current protected REST/UI	Confirm permission and live API
 REG-01	Docker Registry	Catalog/tags	DONE	Current protected REST/UI	Confirm permission/auth and live API

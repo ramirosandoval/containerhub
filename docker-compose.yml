@@ -5,7 +5,6 @@ services:
       DRAX_DB_ENGINE: mongo
       DRAX_MONGO_URI: ${CONTAINERHUB_MONGO_URI:-mongodb://mongo:27017/containerhub}
       DRAX_PORT: ${CONTAINERHUB_PORT:-9998}
-      CONTAINERHUB_TRUSTED_PROXIES: ${CONTAINERHUB_TRUSTED_PROXIES:-}
 
       CONTAINERHUB_HOST_VOLUME_ROOTS: ${CONTAINERHUB_STORAGE_ROOT:-/storage,/logs,/localdata}
       CONTAINERHUB_BOOTSTRAP_ENABLED: ${CONTAINERHUB_BOOTSTRAP_ENABLED:-false}
@@ -17,7 +16,6 @@ services:
 
       TERMINAL_ALLOWED_ORIGIN: ${CONTAINERHUB_ORIGIN:-http://localhost:9998}
       DOCKER_SOCKET_PATH: /var/run/docker.sock
-      DOCKER_DATA_PATH: /var/lib/containerhub
 
       CONTAINERHUB_AGENT_HOST: containerhub-agent
       CONTAINERHUB_AGENT_PORT: 9997
@@ -26,9 +24,9 @@ services:
       CONTAINERHUB_VAULT_CLIENT_ID: ${CONTAINERHUB_VAULT_CLIENT_ID:-containerhub}
       CONTAINERHUB_VAULT_CLIENT_KEY_FILE: /run/secrets/containerhub-vault-client-key
       CONTAINERHUB_VAULT_BOOTSTRAP_PASSWORD_SECRET_ID: ${CONTAINERHUB_VAULT_BOOTSTRAP_PASSWORD_SECRET_ID:-}
+      CONTAINERHUB_VAULT_GITLAB_TOKEN_SECRET_ID: containerhub-gitlab-token
       REGISTRY_URL: ${REGISTRY_URL:-https://sndregistry.sondeosglobal.com/v2/}
       GITLAB_URL: ${GITLAB_URL:-http://git.snd.int/api/v4/}
-      GITLAB_TOKEN: ${GITLAB_TOKEN:-}
     networks:
       - containerhub-agent-network
       - containerhub-mongo-network
@@ -36,7 +34,6 @@ services:
       - containerhub-vault-client-key
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - containerhub-data:/var/lib/containerhub
       - ${CONTAINERHUB_STORAGE_ROOT:-/storage}:${CONTAINERHUB_STORAGE_ROOT:-/storage}
       - /logs:/logs
       - /localdata:/localdata
@@ -60,7 +57,6 @@ services:
       CONTAINERHUB_BOOTSTRAP_ENABLED: "false"
       TERMINAL_ALLOWED_ORIGIN: ${CONTAINERHUB_ORIGIN:-http://localhost:9998}
       DOCKER_SOCKET_PATH: /var/run/docker.sock
-      DOCKER_DATA_PATH: /var/lib/containerhub
       CONTAINERHUB_AGENT_HOST: containerhub-agent
       CONTAINERHUB_AGENT_PORT: 9997
       CONTAINERHUB_VAULT_URL: ${CONTAINERHUB_VAULT_URL:-http://vault:5000}
@@ -73,7 +69,6 @@ services:
       - containerhub-vault-client-key
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - containerhub-data:/var/lib/containerhub
     stop_grace_period: 30s
     deploy:
       replicas: 1
@@ -86,7 +81,6 @@ services:
     environment:
       CONTAINERHUB_AGENT_PORT: 9997
       DOCKER_SOCKET_PATH: /var/run/docker.sock
-      DOCKER_DATA_PATH: /var/lib/containerhub
       CONTAINERHUB_HOST_VOLUME_ROOTS: ${CONTAINERHUB_STORAGE_ROOT:-/storage},/logs,/localdata
       NODE_ID: "{{.Node.ID}}"
     networks:
@@ -95,7 +89,6 @@ services:
           - containerhub-agent
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - containerhub-data:/var/lib/containerhub
       - ${CONTAINERHUB_STORAGE_ROOT:-/storage}:${CONTAINERHUB_STORAGE_ROOT:-/storage}
       - /logs:/logs
       - /localdata:/localdata
@@ -113,9 +106,6 @@ networks:
   containerhub-mongo-network:
     external: true
     name: ${CONTAINERHUB_MONGO_NETWORK:-dockerway_default}
-
-volumes:
-  containerhub-data:
 
 secrets:
   containerhub-vault-client-key:

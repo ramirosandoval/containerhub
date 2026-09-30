@@ -1,5 +1,5 @@
 import {constants} from 'node:fs'
-import {lstat, mkdir, open, realpath, stat} from 'node:fs/promises'
+import {lstat, mkdir, open, realpath} from 'node:fs/promises'
 import path from 'node:path'
 import type {FastifyInstance} from 'fastify'
 
@@ -34,17 +34,6 @@ async function rejectSymlinkComponents(root: string, target: string): Promise<vo
     }
 }
 
-async function isDatabaseFile(target: string, databasePath: string): Promise<boolean> {
-    if (target === databasePath) return true
-    try {
-        const [targetStats, databaseStats] = await Promise.all([stat(target), stat(databasePath)])
-        return targetStats.dev === databaseStats.dev && targetStats.ino === databaseStats.ino
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
-        throw error
-    }
-}
-
 function isNodeError(error: unknown, code: string): boolean {
     return typeof error === 'object' && error !== null && 'code' in error && (error as {code?: string}).code === code
 }
@@ -72,7 +61,7 @@ async function openSecureDirectory(root: string, target: string) {
     }
 }
 
-async function writeSecureFile(root: string, target: string, content: string, databasePath: string) {
+async function writeSecureFile(root: string, target: string, content: string) {
     const directory = await openSecureDirectory(root, path.dirname(target))
     const filePath = `/proc/self/fd/${directory.fd}/${path.basename(target)}`
     let file
@@ -90,12 +79,6 @@ async function writeSecureFile(root: string, target: string, content: string, da
         }
         const candidate = await file.stat()
         if (!candidate.isFile()) throw new Error('Target must be a regular file')
-        try {
-            const database = await stat(databasePath)
-            if (candidate.dev === database.dev && candidate.ino === database.ino) throw new Error(`Refusing to overwrite ContainerHub database file: ${target}`)
-        } catch (error) {
-            if (!isNodeError(error, 'ENOENT')) throw error
-        }
         await file.truncate(0)
         await file.writeFile(content)
     } finally {
@@ -123,11 +106,10 @@ function fileInput(file: unknown): {fileName: string; fileContent: string; hostP
     return {fileName: candidate.fileName, fileContent: candidate.fileContent, hostPath: candidate.hostPath}
 }
 
-export function registerAgentProvisioningRoutes(server: FastifyInstance, dockerDataPath: string, hostVolumeRoots: string[]): void {
+export function registerAgentProvisioningRoutes(server: FastifyInstance, hostVolumeRoots: string[]): void {
     const safeDataPath = async (hostPath: string, fileName?: string): Promise<{root: string; target: string}> => {
-        const target = path.isAbsolute(hostPath)
-            ? path.resolve(hostPath, fileName ?? '')
-            : path.resolve(dockerDataPath, hostPath, fileName ?? '')
+        if (!path.isAbsolute(hostPath)) throw new Error('Host path must be absolute')
+        const target = path.resolve(hostPath, fileName ?? '')
         const root = hostVolumeRoots.find((candidate) => isPathInside(target, candidate))
         if (!root) throw new Error('Invalid host path')
 
@@ -138,7 +120,6 @@ export function registerAgentProvisioningRoutes(server: FastifyInstance, dockerD
         ])
         if (!isPathInside(realExistingPath, realRoot)) throw new Error('Invalid host path')
 
-        if (await isDatabaseFile(target, path.resolve(dockerDataPath, 'containerhub.sqlite'))) throw new Error('Cannot overwrite ContainerHub database file')
         return {root, target}
     }
 
@@ -157,7 +138,7 @@ export function registerAgentProvisioningRoutes(server: FastifyInstance, dockerD
         await Promise.all(request.body.map(async (file: unknown) => {
             const {fileName, fileContent, hostPath} = fileInput(file)
             const {root, target} = await safeDataPath(hostPath, fileName)
-            await writeSecureFile(root, target, fileContent, path.resolve(dockerDataPath, 'containerhub.sqlite'))
+            await writeSecureFile(root, target, fileContent)
         }))
         return {message: 'File successfully created!'}
     })

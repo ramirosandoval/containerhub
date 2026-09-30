@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {constants} from 'node:fs'
-import {link, mkdtemp, open, readFile, rm, symlink, writeFile} from 'node:fs/promises'
+import {mkdtemp, open, readFile, rm, symlink} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import test from 'node:test'
@@ -39,7 +39,7 @@ test('agent rejects an existing FIFO without waiting for a reader', async () => 
     execFileSync('mkfifo', [fifo])
     const server = buildAgentServer({
         docker: {ping: async () => 'OK', listContainers: async () => [], getContainer: () => { throw new Error('not used') }},
-        nodeId: 'worker-1', dockerDataPath: root, hostVolumeRoots: [root]
+        nodeId: 'worker-1', hostVolumeRoots: [root]
     })
     const pending = server.inject({method: 'POST', url: '/files', payload: [{hostPath: root, fileName: 'blocked.fifo', fileContent: 'content'}]})
     let timer: NodeJS.Timeout | undefined
@@ -81,15 +81,7 @@ test('agent health reports the Docker daemon assigned to this node', async () =>
 })
 
 test('agent startup supports the deployed plaintext transport and rejects partial mTLS', () => {
-    assert.deepEqual(readAgentServerConfig({
-        CONTAINERHUB_AGENT_PORT: '9997',
-        NODE_ID: 'worker-1'
-    }), {
-        port: 9997,
-        nodeId: 'worker-1',
-        dockerDataPath: '/var/lib/containerhub',
-        hostVolumeRoots: ['/var/lib/containerhub']
-    })
+    assert.throws(() => readAgentServerConfig({NODE_ID: 'worker-1'}), /CONTAINERHUB_HOST_VOLUME_ROOTS/)
     assert.deepEqual(readAgentServerConfig({
         CONTAINERHUB_AGENT_PORT: '9997',
         NODE_ID: 'worker-1',
@@ -119,11 +111,11 @@ test('agent provisions docker-devops host paths only below configured host-volum
     const server = buildAgentServer({
         docker: {ping: async () => 'OK', listContainers: async () => [], getContainer: () => { throw new Error('not used') }},
         nodeId: 'worker-1',
-        dockerDataPath: hostVolumeRoot,
         hostVolumeRoots: [hostVolumeRoot]
     })
 
     try {
+        assert.notEqual((await server.inject({method: 'POST', url: '/folders', payload: ['relative']})).statusCode, 200)
         assert.notEqual((await server.inject({method: 'POST', url: '/folders', payload: {hostPath}})).statusCode, 200)
         assert.notEqual((await server.inject({method: 'POST', url: '/files', payload: {hostPath}})).statusCode, 200)
         assert.notEqual((await server.inject({method: 'POST', url: '/files', payload: [{hostPath, fileName: 'bad.txt', fileContent: 1}]})).statusCode, 200)
@@ -143,13 +135,6 @@ test('agent provisions docker-devops host paths only below configured host-volum
             method: 'POST', url: '/files',
             payload: [{hostPath: join(hostVolumeRoot, 'dangling-escape'), fileName: 'outside.txt', fileContent: 'content'}]
         })).statusCode, 200)
-        await writeFile(join(hostVolumeRoot, 'containerhub.sqlite'), 'database')
-        await link(join(hostVolumeRoot, 'containerhub.sqlite'), join(hostPath, 'database-hardlink'))
-        assert.notEqual((await server.inject({
-            method: 'POST', url: '/files',
-            payload: [{hostPath, fileName: 'database-hardlink', fileContent: 'overwritten'}]
-        })).statusCode, 200)
-        assert.equal(await readFile(join(hostVolumeRoot, 'containerhub.sqlite'), 'utf8'), 'database')
         assert.notEqual((await server.inject({method: 'POST', url: '/folders', payload: ['/etc/containerhub-test']})).statusCode, 200)
     } finally {
         await server.close()

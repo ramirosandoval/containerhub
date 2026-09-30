@@ -132,13 +132,13 @@ export function validateContainerHubEnvironment(environment: NodeJS.ProcessEnv =
         throw new Error(`${IdentityConfig.ApiKeySecret} must differ from ${IdentityConfig.JwtSecret}`)
     }
 
-    if (environment.NODE_ENV === 'production') {
-        const configuredOrigin = environment.TERMINAL_ALLOWED_ORIGIN?.trim()
+    const configuredOrigin = environment.TERMINAL_ALLOWED_ORIGIN?.trim()
+    if (environment.NODE_ENV === 'production' && configuredOrigin) {
         try {
-            const origin = new URL(configuredOrigin ?? '')
+            const origin = new URL(configuredOrigin)
             if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new Error()
         } catch {
-            throw new Error('TERMINAL_ALLOWED_ORIGIN must be configured as an HTTP(S) origin in production')
+            throw new Error('TERMINAL_ALLOWED_ORIGIN must be an HTTP(S) origin when configured')
         }
     }
 
