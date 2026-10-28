@@ -3,6 +3,10 @@ include:
   - template: Security/Secret-Detection.gitlab-ci.yml
 
 variables:
+  DOCKER_REPO: "sndregistry.sondeosglobal.com/dockerway/containerhub"
+  VERSION_REPO: "${CI_COMMIT_TAG}"
+  DOCKER_AGENT_REPO: "sndregistry.sondeosglobal.com/dockerway/containerhub-agent"
+
   # Branch used as the security baseline.
   SECURITY_BRANCH: "main"
 
@@ -19,6 +23,7 @@ stages:
   - security-scan
   - security-gate
   - report
+  - build
 
 # -----------------------------------------------------------------------------
 # Security scans
@@ -501,3 +506,16 @@ upload:trivy:
       and ((has("Results") | not) or (.Results | type == "array"))
   dependencies:
     - trivy
+
+run_build:
+  stage: build
+  image: docker:20.10.17-cli
+  services:
+    - docker:20.10.17-dind
+  script:
+    - docker build --target application -t "$DOCKER_REPO:$VERSION_REPO" .
+    - docker build -f packages/containerhub-agent/Dockerfile -t "$DOCKER_AGENT_REPO:$VERSION_REPO" .
+    - docker push "$DOCKER_REPO:$VERSION_REPO"
+    - docker push "$DOCKER_AGENT_REPO:$VERSION_REPO"
+  rules:
+    - if: '$CI_COMMIT_TAG'
