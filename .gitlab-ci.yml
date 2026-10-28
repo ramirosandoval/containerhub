@@ -1,0 +1,503 @@
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Secret-Detection.gitlab-ci.yml
+
+variables:
+  # Branch used as the security baseline.
+  SECURITY_BRANCH: "main"
+
+  # Keep each repository in its own DefectDojo product.
+  DEFECTDOJO_PRODUCT_NAME: "$CI_PROJECT_NAME"
+  DEFECTDOJO_ENGAGEMENT_NAME: "$SECURITY_BRANCH"
+
+  # GitLab SAST configuration.
+  SAST_DEFAULT_ANALYZERS: "semgrep"
+  SAST_EXCLUDED_ANALYZERS: "spotbugs"
+  SAST_SEMGREP_METRICS: "false"
+
+stages:
+  - security-scan
+  - security-gate
+  - report
+
+# -----------------------------------------------------------------------------
+# Security scans
+# Run on main and on merge requests targeting main.
+# Findings themselves do not fail these jobs; technical scan failures do.
+# -----------------------------------------------------------------------------
+
+.security_scan_rules:
+  rules: &security_scan_rules
+    - if: '$CI_COMMIT_BRANCH == $SECURITY_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $SECURITY_BRANCH'
+
+sast:
+  stage: security-scan
+
+semgrep-sast:
+  stage: security-scan
+  rules: *security_scan_rules
+  allow_failure: false
+  variables:
+    EIO_BACKEND: "posix"
+  artifacts:
+    when: always
+    paths:
+      - gl-sast-report.json
+    expire_in: 7 days
+
+secret_detection:
+  stage: security-scan
+  rules: *security_scan_rules
+  allow_failure: false
+  artifacts:
+    when: always
+    paths:
+      - gl-secret-detection-report.json
+    expire_in: 7 days
+
+trivy:
+  stage: security-scan
+  rules: *security_scan_rules
+  image:
+    name: aquasec/trivy:0.67.2
+    entrypoint: [""]
+  cache:
+    key: trivy-cache-v0.67.2
+    paths:
+      - .trivy-cache/
+  variables:
+    TRIVY_CACHE_DIR: ".trivy-cache"
+    TRIVY_SEVERITY: "UNKNOWN,LOW,MEDIUM,HIGH,CRITICAL"
+    TRIVY_IGNORE_UNFIXED: "false"
+    TRIVY_TIMEOUT: "5m"
+  before_script:
+    - mkdir -p "$TRIVY_CACHE_DIR"
+  script:
+    - >-
+      trivy fs
+      --scanners vuln,secret,misconfig
+      --severity "$TRIVY_SEVERITY"
+      --ignore-unfixed="$TRIVY_IGNORE_UNFIXED"
+      --include-dev-deps
+      --cache-dir "$TRIVY_CACHE_DIR"
+      --skip-dirs "$TRIVY_CACHE_DIR"
+      --skip-dirs .git
+      --timeout "$TRIVY_TIMEOUT"
+      --format json
+      --output trivy.json
+      --exit-code 0
+      "$CI_PROJECT_DIR"
+  artifacts:
+    when: always
+    paths:
+      - trivy.json
+    expire_in: 7 days
+
+# -----------------------------------------------------------------------------
+# MR security gate
+#
+# Policy:
+#   - Existing HIGH/CRITICAL vulnerabilities in main do NOT block the MR.
+#   - A HIGH/CRITICAL vulnerability present in the MR but not in main DOES.
+#   - MEDIUM/LOW findings are still reported by the regular Trivy job but do
+#     not block the MR.
+#
+# Both revisions are scanned in this same job. The first scan updates/uses the
+# Trivy DB and the second scan uses --skip-db-update, so the comparison is made
+# against the same vulnerability database.
+# -----------------------------------------------------------------------------
+
+trivy:new-vulnerabilities:
+  stage: security-gate
+  image:
+    name: aquasec/trivy:0.67.2
+    entrypoint: [""]
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $SECURITY_BRANCH'
+  cache:
+    key: trivy-cache-v0.67.2
+    paths:
+      - .trivy-cache/
+  variables:
+    TRIVY_CACHE_DIR: ".trivy-cache"
+    TRIVY_GATE_SEVERITY: "HIGH,CRITICAL"
+    TRIVY_TIMEOUT: "5m"
+  before_script:
+    - apk add --no-cache git jq
+    - mkdir -p "$TRIVY_CACHE_DIR"
+  script:
+    - |
+      set -eu
+
+      BASELINE_DIR="/tmp/trivy-baseline"
+      MR_DIR="/tmp/trivy-mr"
+
+      cleanup() {
+        git worktree remove --force "$BASELINE_DIR" >/dev/null 2>&1 || true
+        git worktree remove --force "$MR_DIR" >/dev/null 2>&1 || true
+      }
+      trap cleanup EXIT
+
+      echo "Security gate: new HIGH/CRITICAL vulnerabilities only"
+      echo "MR commit: $CI_COMMIT_SHA"
+      echo "Target branch: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+
+      # Fetch the current target-branch tip. This becomes the baseline.
+      git fetch --no-tags origin "$CI_MERGE_REQUEST_TARGET_BRANCH_NAME"
+      BASELINE_SHA=$(git rev-parse FETCH_HEAD)
+
+      echo "Baseline commit: $BASELINE_SHA"
+
+      # Use clean worktrees so generated files or runner leftovers cannot
+      # influence either scan.
+      git worktree add --detach "$BASELINE_DIR" "$BASELINE_SHA"
+      git worktree add --detach "$MR_DIR" "$CI_COMMIT_SHA"
+
+      echo "Scanning baseline with Trivy..."
+      trivy fs \
+        --scanners vuln \
+        --severity "$TRIVY_GATE_SEVERITY" \
+        --ignore-unfixed=false \
+        --include-dev-deps \
+        --cache-dir "$TRIVY_CACHE_DIR" \
+        --timeout "$TRIVY_TIMEOUT" \
+        --format json \
+        --output baseline-trivy.json \
+        --exit-code 0 \
+        "$BASELINE_DIR"
+
+      echo "Scanning MR with the same Trivy vulnerability DB..."
+      trivy fs \
+        --scanners vuln \
+        --severity "$TRIVY_GATE_SEVERITY" \
+        --ignore-unfixed=false \
+        --include-dev-deps \
+        --cache-dir "$TRIVY_CACHE_DIR" \
+        --skip-db-update \
+        --timeout "$TRIVY_TIMEOUT" \
+        --format json \
+        --output mr-trivy.json \
+        --exit-code 0 \
+        "$MR_DIR"
+
+      # Normalize the vulnerabilities into TSV rows.
+      # Identity used for comparison:
+      #   target file + package + vulnerability ID
+      #
+      # InstalledVersion is intentionally NOT part of the identity. Updating a
+      # package from one still-vulnerable version to another should not turn an
+      # already-known CVE into a "new" CVE merely because its version changed.
+      jq -r '
+        .Results[]? as $result
+        | ($result.Vulnerabilities // [])[]
+        | [
+            ($result.Target // ""),
+            (.PkgName // ""),
+            (.VulnerabilityID // ""),
+            (.InstalledVersion // ""),
+            (.Severity // ""),
+            (.Title // "")
+          ]
+        | @tsv
+      ' baseline-trivy.json | sort -u > baseline-vulnerabilities.tsv
+
+      jq -r '
+        .Results[]? as $result
+        | ($result.Vulnerabilities // [])[]
+        | [
+            ($result.Target // ""),
+            (.PkgName // ""),
+            (.VulnerabilityID // ""),
+            (.InstalledVersion // ""),
+            (.Severity // ""),
+            (.Title // "")
+          ]
+        | @tsv
+      ' mr-trivy.json | sort -u > mr-vulnerabilities.tsv
+
+      # Compare using only Target + Package + VulnerabilityID as the key.
+      # FILENAME is used instead of NR==FNR so an empty baseline is handled
+      # correctly: every MR vulnerability is then considered new.
+      awk -F '\t' '
+        FILENAME == ARGV[1] {
+          baseline[$1 FS $2 FS $3] = 1
+          next
+        }
+        {
+          key = $1 FS $2 FS $3
+          if (!(key in baseline)) {
+            print
+          }
+        }
+      ' baseline-vulnerabilities.tsv mr-vulnerabilities.tsv > new-vulnerabilities.tsv
+
+      NEW_COUNT=$(awk 'END { print NR + 0 }' new-vulnerabilities.tsv)
+
+      if [ "$NEW_COUNT" -eq 0 ]; then
+        echo "No new HIGH/CRITICAL vulnerabilities introduced by this MR."
+        exit 0
+      fi
+
+      echo ""
+      echo "ERROR: This MR introduces $NEW_COUNT new HIGH/CRITICAL vulnerability/vulnerabilities:"
+      echo ""
+      printf '%-10s %-25s %-22s %-18s %s\n' "SEVERITY" "PACKAGE" "VULNERABILITY" "VERSION" "TARGET"
+      printf '%-10s %-25s %-22s %-18s %s\n' "--------" "-------" "-------------" "-------" "------"
+
+      awk -F '\t' '{
+        printf "%-10s %-25s %-22s %-18s %s\n", $5, $2, $3, $4, $1
+      }' new-vulnerabilities.tsv
+
+      echo ""
+      echo "The vulnerabilities already present in $CI_MERGE_REQUEST_TARGET_BRANCH_NAME do not block this MR."
+      exit 1
+  artifacts:
+    when: always
+    paths:
+      - new-vulnerabilities.tsv
+      - baseline-trivy.json
+      - mr-trivy.json
+    expire_in: 7 days
+
+# -----------------------------------------------------------------------------
+# DefectDojo upload
+# Required CI/CD variables (project or docker group):
+#   DEFECTDOJO_URL
+#   DEFECTDOJO_API_KEY
+# Product and engagement default to the project name and security branch.
+# Override DEFECTDOJO_PRODUCT_NAME / DEFECTDOJO_ENGAGEMENT_NAME if needed.
+#
+# Only main is uploaded to DefectDojo. MR pipelines are used for validation
+# and the new-vulnerability gate, but they do not mutate the canonical Dojo
+# tests/findings.
+# -----------------------------------------------------------------------------
+
+.defectdojo_upload:
+  stage: report
+  image: alpine:3.22
+
+  # Prevent concurrent imports from changing the same DefectDojo engagement.
+  resource_group: "defectdojo-$CI_PROJECT_ID"
+
+  variables:
+    CLOSE_OLD_FINDINGS: "true"
+
+    REPORT_VALIDATION_QUERY: >-
+      type == "object"
+      and (.vulnerabilities | type == "array")
+      and .scan.status == "success"
+
+    # If the reverse proxy returns 504, verify whether DefectDojo actually
+    # finished the import before failing the GitLab job.
+    DEFECTDOJO_VERIFY_ATTEMPTS: "12"
+    DEFECTDOJO_VERIFY_DELAY: "5"
+
+  before_script:
+    - apk add --no-cache curl jq
+
+  script:
+    - |
+      set -eu
+
+      : "${DEFECTDOJO_URL:?Configure DEFECTDOJO_URL}"
+      : "${DEFECTDOJO_API_KEY:?Configure DEFECTDOJO_API_KEY}"
+      : "${DEFECTDOJO_PRODUCT_NAME:?Configure DEFECTDOJO_PRODUCT_NAME}"
+      : "${DEFECTDOJO_ENGAGEMENT_NAME:?Configure DEFECTDOJO_ENGAGEMENT_NAME}"
+
+      if [ ! -s "$REPORT_FILE" ]; then
+        echo "Required report is missing or empty: $REPORT_FILE" >&2
+        exit 1
+      fi
+
+      if ! jq -e "$REPORT_VALIDATION_QUERY" "$REPORT_FILE" >/dev/null; then
+        echo "Invalid or unsuccessful scan report: $REPORT_FILE" >&2
+        exit 1
+      fi
+
+      DOJO_TEST_TITLE="$TEST_TITLE ($CI_COMMIT_REF_NAME)"
+
+      # Stable for this scanner inside this pipeline, including job retries.
+      DOJO_BUILD_ID="${CI_PIPELINE_ID}-${CI_JOB_NAME}"
+
+      response_file=$(mktemp)
+      verify_file=$(mktemp)
+      trap 'rm -f "$response_file" "$verify_file"' EXIT
+
+      import_exists() {
+        verify_rc=0
+
+        verify_status=$(curl \
+          --silent \
+          --show-error \
+          --connect-timeout 10 \
+          --max-time 30 \
+          --get \
+          --output "$verify_file" \
+          --write-out "%{http_code}" \
+          --header "Authorization: Token $DEFECTDOJO_API_KEY" \
+          --data-urlencode "commit_hash=$CI_COMMIT_SHA" \
+          --data-urlencode "build_id=$DOJO_BUILD_ID" \
+          --data-urlencode "branch_tag=$CI_COMMIT_REF_NAME" \
+          "${DEFECTDOJO_URL%/}/api/v2/test_imports/") || verify_rc=$?
+
+        if [ "$verify_rc" -ne 0 ]; then
+          echo "Could not query DefectDojo import history (curl exit $verify_rc)."
+          return 2
+        fi
+
+        case "$verify_status" in
+          2??)
+            import_count=$(jq -r \
+              '.count // (.results | length) // 0' \
+              "$verify_file" 2>/dev/null || echo "0")
+
+            if [ "$import_count" -gt 0 ]; then
+              return 0
+            fi
+
+            return 1
+            ;;
+
+          *)
+            echo "Import verification returned HTTP $verify_status."
+            return 2
+            ;;
+        esac
+      }
+
+      # Makes Retry idempotent when the previous request returned 504 but
+      # DefectDojo completed it in the background.
+      if import_exists; then
+        echo "Import already registered in DefectDojo."
+        echo "Commit: $CI_COMMIT_SHA"
+        echo "Build ID: $DOJO_BUILD_ID"
+        exit 0
+      fi
+
+      echo "Uploading $REPORT_FILE to DefectDojo..."
+      echo "Test: $DOJO_TEST_TITLE"
+      echo "Commit: $CI_COMMIT_SHA"
+      echo "Build ID: $DOJO_BUILD_ID"
+
+      curl_rc=0
+
+      http_status=$(curl \
+        --silent \
+        --show-error \
+        --connect-timeout 15 \
+        --max-time 180 \
+        --request POST \
+        --output "$response_file" \
+        --write-out "%{http_code}" \
+        --header "Authorization: Token $DEFECTDOJO_API_KEY" \
+        --form-string "scan_type=$SCAN_TYPE" \
+        --form-string "product_name=$DEFECTDOJO_PRODUCT_NAME" \
+        --form-string "engagement_name=$DEFECTDOJO_ENGAGEMENT_NAME" \
+        --form-string "test_title=$DOJO_TEST_TITLE" \
+        --form "file=@$REPORT_FILE;type=application/json" \
+        --form-string "auto_create_context=true" \
+        --form-string "close_old_findings=$CLOSE_OLD_FINDINGS" \
+        --form-string "close_old_findings_product_scope=false" \
+        --form-string "minimum_severity=Info" \
+        --form-string "branch_tag=$CI_COMMIT_REF_NAME" \
+        --form-string "commit_hash=$CI_COMMIT_SHA" \
+        --form-string "build_id=$DOJO_BUILD_ID" \
+        "${DEFECTDOJO_URL%/}/api/v2/reimport-scan/") || curl_rc=$?
+
+      if [ "$curl_rc" -ne 0 ]; then
+        echo "curl failed before receiving a valid HTTP response (exit $curl_rc)." >&2
+
+        if [ -s "$response_file" ]; then
+          cat "$response_file" >&2
+        fi
+
+        exit "$curl_rc"
+      fi
+
+      case "$http_status" in
+        2??)
+          echo "DefectDojo accepted $REPORT_FILE (HTTP $http_status)."
+          ;;
+
+        504)
+          echo "DefectDojo gateway returned HTTP 504."
+          echo "Checking whether the import continued in the background..."
+
+          attempt=1
+
+          while [ "$attempt" -le "$DEFECTDOJO_VERIFY_ATTEMPTS" ]; do
+            sleep "$DEFECTDOJO_VERIFY_DELAY"
+
+            echo "Verification attempt $attempt/$DEFECTDOJO_VERIFY_ATTEMPTS..."
+
+            if import_exists; then
+              echo "Import confirmed in DefectDojo despite HTTP 504."
+              echo "Commit: $CI_COMMIT_SHA"
+              echo "Build ID: $DOJO_BUILD_ID"
+              exit 0
+            fi
+
+            attempt=$((attempt + 1))
+          done
+
+          echo "HTTP 504 received and no matching import appeared in DefectDojo." >&2
+          echo "Commit: $CI_COMMIT_SHA" >&2
+          echo "Build ID: $DOJO_BUILD_ID" >&2
+
+          if [ -s "$response_file" ]; then
+            echo "Gateway response:" >&2
+            cat "$response_file" >&2
+          fi
+
+          exit 1
+          ;;
+
+        *)
+          echo "DefectDojo upload failed (HTTP $http_status)." >&2
+
+          if [ -s "$response_file" ]; then
+            cat "$response_file" >&2
+          fi
+
+          exit 1
+          ;;
+      esac
+
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $SECURITY_BRANCH'
+
+upload:sast:
+  extends: .defectdojo_upload
+  variables:
+    REPORT_FILE: "gl-sast-report.json"
+    SCAN_TYPE: "GitLab SAST Report"
+    TEST_TITLE: "Semgrep Scan"
+  dependencies:
+    - semgrep-sast
+
+upload:secrets:
+  extends: .defectdojo_upload
+  variables:
+    REPORT_FILE: "gl-secret-detection-report.json"
+    SCAN_TYPE: "GitLab Secret Detection Report"
+    TEST_TITLE: "GitLab Secret Detection"
+
+    # GitLab Secret Detection can be incremental, so an empty report does not
+    # necessarily prove that all previously found secrets were removed.
+    CLOSE_OLD_FINDINGS: "false"
+  dependencies:
+    - secret_detection
+
+upload:trivy:
+  extends: .defectdojo_upload
+  variables:
+    REPORT_FILE: "trivy.json"
+    SCAN_TYPE: "Trivy Scan"
+    TEST_TITLE: "Trivy Filesystem Scan"
+    REPORT_VALIDATION_QUERY: >-
+      type == "object"
+      and .SchemaVersion == 2
+      and ((has("Results") | not) or (.Results | type == "array"))
+  dependencies:
+    - trivy
