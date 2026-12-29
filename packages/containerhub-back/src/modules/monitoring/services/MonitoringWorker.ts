@@ -1,3 +1,7 @@
+import {logger} from '../../../Logger.js'
+
+const workerLogger = logger.child({component: 'monitoring.worker'})
+
 export interface MonitoringWorkerCollector {
     start(): void
     stop(): void | Promise<void>
@@ -14,6 +18,7 @@ export async function runMonitoringWorker(
     collector.start()
     const keepAlive = setInterval(() => undefined, 2 ** 31 - 1)
     try {
+        workerLogger.info({event: 'monitoring.worker.started'}, 'Monitoring worker started')
         await new Promise<void>((resolve) => {
             signals.once('SIGINT', resolve)
             signals.once('SIGTERM', resolve)
@@ -21,5 +26,6 @@ export async function runMonitoringWorker(
     } finally {
         clearInterval(keepAlive)
         await collector.stop()
+        workerLogger.info({event: 'monitoring.worker.stopped'}, 'Monitoring worker stopped')
     }
 }

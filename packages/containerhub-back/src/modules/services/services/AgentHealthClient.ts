@@ -93,7 +93,17 @@ export class AgentHealthClient {
         this.resolveAgentAddresses = addressResolver ?? resolve4
     }
 
+    // Cache resolved node addresses to avoid a full DNS + health-check round-trip on every
+    // stats or container call. TTL of 30 s is short enough to react to node restarts while
+    // eliminating the O(nodes²) overhead when many tasks are polled in the same window.
+    private readonly resolvedAddressCache = new Map<string, {address: string; expiresAt: number}>()
+    private readonly addressCacheTtlMs = 30_000
+
     async resolveNodeAddress(nodeId: string): Promise<string> {
+        const now = Date.now()
+        const cached = this.resolvedAddressCache.get(nodeId)
+        if (cached && cached.expiresAt > now) return cached.address
+
         const addresses = await this.resolveAgentAddresses(this.config.host)
         const matchingAddresses = await Promise.all(addresses.map(async (nodeAddress) => {
             try {
@@ -106,6 +116,7 @@ export class AgentHealthClient {
         }))
         const nodeAddress = matchingAddresses.find(Boolean)
         if (!nodeAddress) throw new Error(`Agent for node ${nodeId} is unavailable`)
+        this.resolvedAddressCache.set(nodeId, {address: nodeAddress, expiresAt: now + this.addressCacheTtlMs})
         return nodeAddress
     }
 

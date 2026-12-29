@@ -124,18 +124,26 @@ export default function YogaFastifyServerFactory() {
         done()
     }) as any)
     server.fastify.decorateRequest('authUser', null)
-    server.fastify.addHook('onRequest', ((request: any, reply: any, done: () => void) => {
+    // SECURITY NOTE: the three global onRequest hooks below (JWT, API-key, RBAC) intentionally
+    // skip terminal WebSocket upgrades. Authentication for /api/docker/terminal is handled
+    // exclusively by the route's preHandler via a one-time session ticket + origin check
+    // (see TerminalRoutes.ts). This is safe because:
+    //   1. terminalSessions.consume() is atomic and single-use.
+    //   2. TERMINAL_ALLOWED_ORIGIN enforces the expected origin in all environments.
+    //   3. Any preHandler error closes the upgrade before the socket handler runs.
+    // Do NOT add logic to this bypass path; extend TerminalRoutes.preHandler instead.
+    ;(server.fastify.addHook as any)('onRequest', (request: any, reply: any, done: () => void) => {
         if (isTerminalWebSocketRequest(request)) return done()
         return (jwtMiddleware as any)(request, reply, done)
-    }) as any)
-    server.fastify.addHook('onRequest', ((request: any, reply: any, done: () => void) => {
+    })
+    ;(server.fastify.addHook as any)('onRequest', (request: any, reply: any, done: () => void) => {
         if (isTerminalWebSocketRequest(request)) return done()
         return (apiKeyMiddleware as any)(request, reply, done)
-    }) as any)
-    server.fastify.addHook('onRequest', ((request: any, reply: any, done: () => void) => {
+    })
+    ;(server.fastify.addHook as any)('onRequest', (request: any, reply: any, done: () => void) => {
         if (isTerminalWebSocketRequest(request)) return done()
         return (rbacMiddleware as any)(request, reply, done)
-    }) as any)
+    })
     server.fastify.register(UserRoutes as any)
     server.fastify.register(RoleRoutes as any)
     server.fastify.register(TenantRoutes as any)

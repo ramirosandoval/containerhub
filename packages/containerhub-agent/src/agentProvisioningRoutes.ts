@@ -125,6 +125,7 @@ export function registerAgentProvisioningRoutes(server: FastifyInstance, hostVol
 
     server.post('/folders', async (request: any) => {
         if (!Array.isArray(request.body)) throw new Error('Request body must be an array')
+        request.log = request.log.child({folderCount: request.body.length})
         await Promise.all(request.body.map(async (folder: unknown) => {
             const {root, target} = await safeDataPath(hostPathFromFolder(folder))
             const directory = await openSecureDirectory(root, target)
@@ -135,6 +136,7 @@ export function registerAgentProvisioningRoutes(server: FastifyInstance, hostVol
 
     server.post('/files', async (request: any) => {
         if (!Array.isArray(request.body)) throw new Error('Request body must be an array')
+        request.log = request.log.child({fileCount: request.body.length})
         await Promise.all(request.body.map(async (file: unknown) => {
             const {fileName, fileContent, hostPath} = fileInput(file)
             const {root, target} = await safeDataPath(hostPath, fileName)

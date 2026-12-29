@@ -1,4 +1,5 @@
 import Docker from 'dockerode'
+import {logger} from '../../../Logger.js'
 import type {Duplex} from 'node:stream'
 import {z} from 'zod'
 import {mapInspectToServiceModel, type ServiceModel, type ServiceReadOptions} from '../helpers/mapInspectToServiceModel.js'
@@ -70,15 +71,19 @@ type FileInput = z.infer<typeof FileInputSchema>
 
 type NetworkUpdateInput = Partial<DockerNetworkCreateOptions>
 
+const MAX_BATCH_SIZE = 100
+
 function asServiceIdArray(serviceIds: unknown): string[] {
     if (!Array.isArray(serviceIds) || !serviceIds.length || serviceIds.some((serviceId) => typeof serviceId !== 'string' || !serviceId)) {
         throw new Error('serviceIds must be a non-empty array of service IDs')
     }
+    if (serviceIds.length > MAX_BATCH_SIZE) throw Object.assign(new Error(`Batch size must not exceed ${MAX_BATCH_SIZE} service IDs`), {statusCode: 400})
     return serviceIds
 }
 
 const docker = new Docker({socketPath: process.env.DOCKER_SOCKET_PATH ?? '/var/run/docker.sock'})
 const agentHealthClient = createAgentHealthClient()
+const serviceLogger = logger.child({component: 'docker-services'})
 
 export async function fetchService(stack?: string | null, options: ServiceReadOptions = {}): Promise<ServiceModel[]> {
     const dockerServices = await docker.listServices(buildDockerListFilters({stack}))
@@ -177,16 +182,19 @@ async function parseServiceInput<T>(schema: z.ZodType<T>, input: unknown): Promi
 }
 
 export async function createService(input: ServiceInput, mutationContext: ServiceMutationContext, options: ServiceReadOptions = {}): Promise<ServiceModel> {
+    const startedAt = performance.now()
     const validatedInput = await parseServiceInput(ServiceCreateInputSchema, input)
     const serviceSpec = toServiceSpec(validatedInput)
     await ensureServiceNetworks(serviceSpec, validatedInput.stack)
     const created = await docker.createService(serviceSpec)
+    serviceLogger.info({event: 'service.mutation.applied', action: 'CREATE', serviceId: created.id, requestId: mutationContext.requestId, durationMs: Math.round(performance.now() - startedAt)}, 'Docker service created')
     const service = await findServiceById(created.id, options)
     await registerServiceMutation('CREATE', service.id, mutationContext)
     return service
 }
 
 export async function updateService(serviceId: string, input: ServiceInput, mutationContext: ServiceMutationContext, options: ServiceReadOptions = {}): Promise<ServiceModel> {
+    const startedAt = performance.now()
     const validatedInput = await parseServiceInput(ServiceUpdateInputSchema, input)
     const service = docker.getService(serviceId)
     const inspected = await service.inspect()
@@ -194,12 +202,14 @@ export async function updateService(serviceId: string, input: ServiceInput, muta
     const serviceSpec = toServiceSpec(validatedInput, currentSpec)
     await ensureServiceNetworks(serviceSpec, validatedInput.stack ?? currentSpec.Labels?.['com.docker.stack.namespace'])
     await service.update({...serviceSpec, version: inspected.Version.Index})
+    serviceLogger.info({event: 'service.mutation.applied', action: 'UPDATE', serviceId, requestId: mutationContext.requestId, durationMs: Math.round(performance.now() - startedAt)}, 'Docker service updated')
     const updatedService = await findServiceById(serviceId, options)
     await registerServiceMutation('UPDATE', serviceId, mutationContext)
     return updatedService
 }
 
 export async function dockerRestart(serviceId: string, mutationContext: ServiceMutationContext): Promise<{Warnings: string[]}> {
+    const startedAt = performance.now()
     const service = docker.getService(serviceId)
     const inspected = await service.inspect()
     const currentSpec: DockerServiceSpec = inspected.Spec
@@ -213,6 +223,7 @@ export async function dockerRestart(serviceId: string, mutationContext: ServiceM
         }
     }
     const warnings = await service.update(updateOptions)
+    serviceLogger.info({event: 'service.mutation.applied', action: 'RESTART', serviceId, requestId: mutationContext.requestId, durationMs: Math.round(performance.now() - startedAt), warningsCount: warnings?.Warnings?.length ?? 0}, 'Docker service restarted')
     await registerServiceMutation('RESTART', serviceId, mutationContext)
     return {Warnings: warnings?.Warnings ?? []}
 }
@@ -233,14 +244,17 @@ export async function dockerRestartMany(serviceIds: unknown, mutationContext: Se
             results.push({serviceId, success: true, warnings})
         } catch (error) {
             results.push({serviceId, success: false, warnings: [], error: error instanceof Error ? error.message : 'Unknown error'})
+            serviceLogger.warn({event: 'service.batch.failed', action: 'RESTART', serviceId, requestId: mutationContext.requestId, err: error}, 'Service restart failed in batch')
         }
     }
     return results
 }
 
 export async function dockerRemove(serviceId: string, mutationContext: ServiceMutationContext): Promise<{message: string}> {
+    const startedAt = performance.now()
     const service = docker.getService(serviceId)
     await service.remove()
+    serviceLogger.info({event: 'service.mutation.applied', action: 'DELETE', serviceId, requestId: mutationContext.requestId, durationMs: Math.round(performance.now() - startedAt)}, 'Docker service removed')
     await registerServiceMutation('DELETE', serviceId, mutationContext)
     return {message: `Service ${serviceId} removed`}
 }
@@ -260,6 +274,7 @@ export async function dockerRemoveMany(serviceIds: unknown, mutationContext: Ser
             results.push({serviceId, success: true})
         } catch (error) {
             results.push({serviceId, success: false, error: error instanceof Error ? error.message : 'Unknown error'})
+            serviceLogger.warn({event: 'service.batch.failed', action: 'DELETE', serviceId, requestId: mutationContext.requestId, err: error}, 'Service removal failed in batch')
         }
     }
     return results
@@ -276,12 +291,13 @@ export async function fetchTasks(serviceIdentifier: string): Promise<ServiceTask
 
 export async function fetchTaskInspect(taskId: string, options: ServiceReadOptions = {}) {
     const inspection = await docker.getTask(taskId).inspect()
-    return options.revealConfiguration ? inspection : redactTaskInspect(inspection)
+    return options.revealConfiguration ? inspection : redactTaskInspect(inspection, undefined, false)
 }
 
 const sensitiveInspectField = /password|passwd|secret|token|credential|authorization|authentication|auth(?:config|data|header)|auth$|api.?key|access.?key|private.?key|client.?key/i
 
-export function redactTaskInspect(value: unknown, field?: string): unknown {
+// revealConfiguration = true keeps label values visible (used when caller has ConfigurationView permission)
+export function redactTaskInspect(value: unknown, field?: string, revealConfiguration = false): unknown {
     if (field === 'Command' || field === 'Args') return '[REDACTED]'
     if (field === 'Env' && Array.isArray(value)) {
         return value.map((entry) => {
@@ -291,12 +307,13 @@ export function redactTaskInspect(value: unknown, field?: string): unknown {
         })
     }
     if (field === 'Labels' && value && typeof value === 'object' && !Array.isArray(value)) {
+        if (revealConfiguration) return value
         return Object.fromEntries(Object.keys(value).map((key) => [key, '[REDACTED]']))
     }
     if (field && sensitiveInspectField.test(field)) return '[REDACTED]'
-    if (Array.isArray(value)) return value.map((entry) => redactTaskInspect(entry))
+    if (Array.isArray(value)) return value.map((entry) => redactTaskInspect(entry, undefined, revealConfiguration))
     if (!value || typeof value !== 'object') return value
-    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactTaskInspect(entry, key)]))
+    return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, redactTaskInspect(entry, key, revealConfiguration)]))
 }
 
 function getRecordField(record: unknown, key: string): Record<string, unknown> | undefined {
@@ -444,9 +461,26 @@ export type TaskLogFilters = {
 
 function matchesTaskLogFilters(logLine: string, filters: TaskLogFilters): boolean {
     const normalizedLogLine = logLine.replace(/\u001b\[[0-9;]*m/g, '').toLowerCase()
-    const matchesTerm = (term: string) => {
-        try { return new RegExp(term.replace(/\*/g, '.*'), 'i').test(normalizedLogLine) }
-        catch { return normalizedLogLine.includes(term.toLowerCase()) }
+    // Use a safe glob-style matcher instead of user-supplied RegExp to avoid ReDoS.
+    // A '*' in the term matches any substring (equivalent to '.*' but without backtracking risk).
+    const matchesTerm = (term: string): boolean => {
+        const lower = term.toLowerCase()
+        if (!lower.includes('*')) return normalizedLogLine.includes(lower)
+        const parts = lower.split('*').filter((part, index, array) => index === 0 || index === array.length - 1 || part !== '')
+        let offset = 0
+        for (let i = 0; i < parts.length; i++) {
+            const part = parts[i]
+            if (!part) continue
+            const found = normalizedLogLine.indexOf(part, offset)
+            if (found === -1) return false
+            if (i === 0 && offset === 0 && !lower.startsWith('*') && found !== 0) return false
+            offset = found + part.length
+        }
+        if (!lower.endsWith('*') && offset !== normalizedLogLine.length && parts[parts.length - 1] !== '') {
+            const lastPart = parts[parts.length - 1]
+            return lastPart ? normalizedLogLine.endsWith(lastPart) : true
+        }
+        return true
     }
     if (filters.exclude.some(matchesTerm)) return false
     return filters.include.every((includeFilter) => includeFilter.split(',').map((term) => term.trim()).filter(Boolean).some(matchesTerm))
@@ -471,7 +505,10 @@ export async function streamTaskLogs(taskId: string, filters: TaskLogFilters, on
     }
     output.on('data', (chunk: Buffer | string) => decoder.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
     output.once('end', closeStream)
-    output.once('error', closeStream)
+    output.once('error', (err) => {
+        serviceLogger.error({event: 'task.logs.failed', taskId, err}, 'Task log stream failed')
+        closeStream()
+    })
     return () => {
         const destroyableOutput = output as NodeJS.ReadableStream & {destroy?: () => void}
         destroyableOutput.destroy?.()
@@ -575,7 +612,9 @@ export async function fetchNetwork(network: string) {
 }
 
 export async function createNetwork(input: DockerNetworkCreateOptions) {
-    return docker.createNetwork(input)
+    const network = await docker.createNetwork(input)
+    serviceLogger.info({event: 'network.mutation.applied', action: 'CREATE', networkId: network.id}, 'Docker network created')
+    return network
 }
 
 export async function updateNetwork(networkId: string, input: NetworkUpdateInput) {
@@ -587,12 +626,17 @@ export async function updateNetwork(networkId: string, input: NetworkUpdateInput
         ...input,
         Name: (input.Name ?? (originalNetwork as {Name?: string}).Name) ?? networkId
     }
+    // Create the replacement first so that a creation failure does not permanently
+    // remove the existing network and disconnect running services.
+    const created = await createNetwork(replacement)
     await removeNetwork(networkId)
-    return createNetwork(replacement)
+    return created
 }
 
 export async function removeNetwork(network: string) {
-    return docker.getNetwork(network).remove()
+    const outcome = await docker.getNetwork(network).remove()
+    serviceLogger.info({event: 'network.mutation.applied', action: 'DELETE', networkId: network}, 'Docker network removed')
+    return outcome
 }
 
 export async function getOrCreateNetwork(network: string, stack?: string | null) {
@@ -627,14 +671,18 @@ export async function fetchGhostContainers(): Promise<GhostContainer[]> {
     const tasksById = new Map(tasks.map((task) => [task.ID, task]))
     const localNodeId = getOptionalField(getRecordField(dockerInfo, 'Swarm'), 'NodeID')
     const containers: GhostContainer[] = localContainers.map((container) => ({...container, NodeID: localNodeId}))
-    for (const node of nodes) {
-        if (node.ID === localNodeId || node.Status?.State === 'down') continue
-        try {
-            if (!agentHealthClient) throw new Error('Node agent is not configured')
-            const nodeContainers = await agentHealthClient.fetchRunningContainers(node.ID)
-            containers.push(...nodeContainers.map((container) => ({...container, NodeID: node.ID})))
-        } catch {
-            throw Object.assign(new Error(`Cannot scan containers on node ${node.ID}`), {statusCode: 503})
+    const remoteNodes = nodes.filter((node) => node.ID !== localNodeId && node.Status?.State !== 'down')
+    const remoteResults = await Promise.allSettled(remoteNodes.map(async (node) => {
+        if (!agentHealthClient) throw new Error('Node agent is not configured')
+        const nodeContainers = await agentHealthClient.fetchRunningContainers(node.ID)
+        return {nodeId: node.ID, nodeContainers}
+    }))
+    for (const [nodeIndex, remoteResult] of remoteResults.entries()) {
+        if (remoteResult.status === 'fulfilled') {
+            containers.push(...remoteResult.value.nodeContainers.map((container) => ({...container, NodeID: remoteResult.value.nodeId})))
+        } else {
+            serviceLogger.warn({event: 'ghost.containers.node.failed', err: remoteResult.reason}, 'Unable to scan containers on remote node; node excluded from ghost-container results')
+            throw Object.assign(new Error(`Unable to scan containers on node ${remoteNodes[nodeIndex].ID}`), {statusCode: 503, cause: remoteResult.reason})
         }
     }
 
@@ -670,6 +718,8 @@ export async function createFolders(folders: unknown): Promise<{nodes: number; s
     }))
 
     const success = outcomes.filter((outcome) => outcome.status === 'fulfilled').length
+    const failedNodeIds = outcomes.flatMap((outcome, index) => outcome.status === 'rejected' ? [nodes[index]?.id] : [])
+    serviceLogger[failedNodeIds.length ? 'warn' : 'info']({event: 'folders.provisioned', count: validatedFolders.length, nodes: nodes.length, success, failedNodeIds}, 'Host folder provisioning completed')
     return success ? {nodes: nodes.length, success} : 'The needed directories are not mounted; please contact your infrastructure team!'
 }
 
@@ -682,7 +732,12 @@ export async function createFiles(files: unknown): Promise<{message: string}> {
     const localNodeId = getOptionalField(getRecordField(dockerInfo, 'Swarm'), 'NodeID')
     const nodes = await fetchNodes()
 
-    await Promise.all(nodes.map(async (node) => {
+    // Use allSettled so that a failure on one node does not block the others from receiving
+    // the file. If ALL nodes fail, the first error is re-thrown so the caller gets a
+    // meaningful error response. If only some nodes fail (partial success), the failures are
+    // logged and the call resolves — this is the key improvement over Promise.all, which
+    // always threw on the first error regardless of how many nodes succeeded.
+    const outcomes = await Promise.allSettled(nodes.map(async (node) => {
         if (node.id === localNodeId) {
             await Promise.all(validatedFiles.map((file) => createHostFile(file.hostPath, file.fileName, file.fileContent)))
         } else {
@@ -691,5 +746,19 @@ export async function createFiles(files: unknown): Promise<{message: string}> {
         }
     }))
 
+    const failedOutcomes = outcomes.filter((outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected')
+    const success = outcomes.length - failedOutcomes.length
+    if (!success) {
+        // Every node failed — surface the first error.
+        throw failedOutcomes[0].reason
+    }
+    const failedNodeIds = failedOutcomes.map((_, index) => nodes[outcomes.indexOf(outcomes.filter(o => o.status === 'rejected')[index])]?.id)
+    for (const [index, outcome] of outcomes.entries()) {
+        if (outcome.status === 'rejected') {
+            serviceLogger.error({event: 'files.provisioning.failed', nodeId: nodes[index]?.id, count: validatedFiles.length, err: outcome.reason}, 'Host file provisioning failed')
+        }
+    }
+    serviceLogger.warn({event: 'files.provisioned', count: validatedFiles.length, nodes: nodes.length, success, failedNodeIds}, 'Host file provisioning completed with partial failures')
     return {message: 'File successfully created!'}
 }
+

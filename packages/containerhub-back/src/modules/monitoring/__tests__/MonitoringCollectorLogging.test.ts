@@ -1,8 +1,17 @@
 import assert from 'node:assert/strict'
 import test, {mock} from 'node:test'
+import pino from 'pino'
+import {logger, loggerOptions} from '../../../Logger.js'
 import type {MonitoringService} from '../services/MonitoringService.js'
 import type {MonitoringSampleService} from '../services/MonitoringSampleService.js'
-import {MonitoringCollector} from '../services/MonitoringCollector.js'
+
+const loggedEntries: Record<string, unknown>[] = []
+const capturedLogger = pino({...loggerOptions, level: 'debug', timestamp: false}, {
+    write: (line: string) => { loggedEntries.push(JSON.parse(line)) }
+})
+const childLoggerMock = mock.method(logger, 'child', (bindings: {component: string}) => capturedLogger.child(bindings))
+const {MonitoringCollector} = await import('../services/MonitoringCollector.js')
+childLoggerMock.mock.restore()
 
 const configuration = {
     _id: 'monitoring-configuration', serviceId: 'service-id', serviceName: 'service-name', serviceStack: 'stack',
@@ -18,9 +27,8 @@ const metrics = {
 }
 const now = new Date('2026-09-17T14:40:00.000Z')
 
-test('monitoring collector logs persisted sample count', async () => {
-    const loggedCollections: unknown[][] = []
-    const consoleInfo = mock.method(console, 'info', (...arguments_: unknown[]) => loggedCollections.push(arguments_))
+test('monitoring collector logs persisted sample count at DEBUG', async () => {
+    loggedEntries.length = 0
     const collector = new MonitoringCollector(
         {fetchAll: async () => [configuration]} as MonitoringService,
         {record: async () => undefined, prune: async () => 0} as unknown as MonitoringSampleService,
@@ -28,31 +36,33 @@ test('monitoring collector logs persisted sample count', async () => {
     )
     try {
         assert.deepEqual(await collector.collect(now), {recorded: 1, failures: []})
-        assert.deepEqual(loggedCollections, [['Monitoring collection completed', {recorded: 1, failures: 0}]])
+        assert.deepEqual(loggedEntries, [{
+            level: 20, component: 'monitoring.collector', event: 'monitoring.collection.completed',
+            recorded: 1, failures: 0, msg: 'Monitoring collection completed'
+        }])
     } finally {
-        consoleInfo.mock.restore()
         await collector.stop()
     }
 })
 
-test('monitoring collector logs the failing service without task statistics', async () => {
-    const loggedFailures: unknown[][] = []
-    const consoleError = mock.method(console, 'error', (...arguments_: unknown[]) => loggedFailures.push(arguments_))
-    const consoleInfo = mock.method(console, 'info', () => undefined)
+test('monitoring collector logs one safe service error without task statistics', async () => {
+    loggedEntries.length = 0
     const collector = new MonitoringCollector(
         {fetchAll: async () => [configuration]} as MonitoringService,
         {record: async () => undefined, prune: async () => 0} as unknown as MonitoringSampleService,
-        async () => { throw new Error('Agent for node worker is unavailable') }
+        async () => { throw Object.assign(new Error('secret-bearing provider message'), {code: 'ECONNREFUSED'}) }
     )
     try {
         assert.deepEqual(await collector.collect(now), {recorded: 0, failures: ['service-id']})
-        assert.deepEqual(loggedFailures, [[
-            'Monitoring collection failed',
-            {serviceId: 'service-id', serviceName: 'service-name', error: 'Agent for node worker is unavailable'}
-        ]])
+        assert.deepEqual(loggedEntries, [{
+            level: 50, component: 'monitoring.collector', event: 'monitoring.collection.failed',
+            serviceId: 'service-id', serviceName: 'service-name', err: {type: 'Error', code: 'ECONNREFUSED'},
+            msg: 'Monitoring collection failed'
+        }, {
+            level: 20, component: 'monitoring.collector', event: 'monitoring.collection.completed',
+            recorded: 0, failures: 1, msg: 'Monitoring collection completed'
+        }])
     } finally {
-        consoleError.mock.restore()
-        consoleInfo.mock.restore()
         await collector.stop()
     }
 })

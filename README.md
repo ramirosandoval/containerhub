@@ -113,6 +113,37 @@ set `CONTAINERHUB_BOOTSTRAP_ENABLED=false` and remove the five bootstrap values
 from the runtime environment. Re-enabling bootstrap with a different username
 would create another privileged user.
 
+### Operational logs
+
+Backend, monitoring worker and node agent use Pino directly, with local
+configuration in their own executable package (no extra logging workspace).
+The default is `CONTAINERHUB_LOG_LEVEL=info` and
+`CONTAINERHUB_LOG_FORMAT=pretty`: timestamp, colored severity, component, event
+and relevant resource/request IDs. Set the format to `json` for log collectors,
+the level to `debug` for diagnostics, or `NO_COLOR=1` to disable ANSI colors.
+The Swarm manifest forwards the level and format to all three services; set
+`NO_COLOR` in the individual service environment when needed.
+
+INFO covers readiness, confirmed Docker mutations, provisioning and terminal
+lifecycle. WARN covers rejected requests and partial/batch failures. ERROR
+covers failed operations. Successful GETs/healthchecks, GraphQL request
+summaries and periodic monitoring summaries are DEBUG, not INFO. Domain
+mutation events cover REST and GraphQL without logging GraphQL variables.
+
+Owned log messages are constant text plus selected context; they do not dump
+request bodies/headers, Docker configuration/environment, file contents or
+terminal input/output. Error serialization keeps type, safe system code, HTTP
+status and a configuration-variable name when applicable, **not** arbitrary
+messages, stacks, causes or validation values. Native Pino field redaction is
+an additional defense, not permission to log arbitrary provider objects.
+
+**Upstream boundary:** installed Drax 3.58.0 still writes directly to
+`console`, outside this Pino policy. Its `UserController.passwordRecoveryRequest`
+prints a recovery code (`@drax/identity-back/dist/controllers/UserController.js`),
+and common/identity/CRUD error handlers can dump validation values. These must
+be fixed in Drax and consumed as a new release; this change does not override
+global `console`, patch installed dependencies or claim those paths are safe.
+
 ### Node agent
 
 `packages/containerhub-agent` runs globally on Linux workers. Its `/health`

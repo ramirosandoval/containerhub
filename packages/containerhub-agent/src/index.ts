@@ -1,6 +1,7 @@
 import {startAgent} from './server.js'
+import {logger} from './Logger.js'
 
 startAgent().catch((error: unknown) => {
-    console.error(error instanceof Error ? error.message : error)
+    logger.fatal({event: 'agent.startup_failed', err: error}, 'Agent startup failed')
     process.exitCode = 1
 })

@@ -2,9 +2,10 @@ import {readFile} from 'node:fs/promises'
 import path from 'node:path'
 import Docker from 'dockerode'
 import Fastify from 'fastify'
-import type {FastifyInstance} from 'fastify'
+import type {FastifyBaseLogger, FastifyInstance} from 'fastify'
 import {registerAgentProvisioningRoutes} from './agentProvisioningRoutes.js'
 import {terminalRoutes} from './terminalRoutes.js'
+import {configureHttpLogging, logger} from './Logger.js'
 
 export type AgentEnvironment = Record<string, string | undefined>
 
@@ -54,7 +55,9 @@ export function readAgentServerConfig(environment: AgentEnvironment) {
 export function buildAgentServer({
     docker, nodeId, https, hostVolumeRoots = []
 }: AgentServerOptions) {
-    const server = (https ? Fastify({https}) : Fastify()) as FastifyInstance
+    const options = {loggerInstance: logger as FastifyBaseLogger, disableRequestLogging: true}
+    const server = (https ? Fastify({...options, https}) : Fastify(options)) as FastifyInstance
+    configureHttpLogging(server)
     server.register(terminalRoutes, {docker, nodeId, secure: Boolean(https)})
     server.get('/health', async () => {
         await docker.ping()
@@ -95,4 +98,5 @@ export async function startAgent(environment: AgentEnvironment = process.env): P
         hostVolumeRoots: config.hostVolumeRoots
     });
     await server.listen({host: '0.0.0.0', port: config.port})
+    logger.info({event: 'agent.started', port: config.port, nodeId: config.nodeId, secure: Boolean(https)}, 'Agent ready')
 }

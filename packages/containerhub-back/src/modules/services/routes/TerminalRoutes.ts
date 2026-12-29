@@ -1,4 +1,4 @@
-import type {FastifyInstance, FastifyPluginAsync} from 'fastify'
+import type {FastifyBaseLogger, FastifyInstance, FastifyPluginAsync} from 'fastify'
 import {DockerPermissions} from '../permissions/DockerPermissions.js'
 import {openTaskTerminalConnection} from '../services/ServiceService.js'
 import {terminalSessions, type TerminalShell} from '../services/TerminalSessionService.js'
@@ -14,6 +14,7 @@ type TerminalSocket = {
 }
 
 type TerminalRequest = {
+    log: FastifyBaseLogger
     authUser?: {id?: string}
     headers: Record<string, string | string[] | undefined>
     params: {taskId: string}
@@ -86,6 +87,8 @@ export const TerminalRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
     }, async (socket: TerminalSocket, request: TerminalRequest) => {
         const session = request.terminalSession
         if (!session) return socket.close(1008)
+        const terminalLogger = request.log.child({component: 'terminal', taskId: session.taskId})
+        const startedAt = performance.now()
         let disconnected = false
         const pendingInput: Array<{payload: Buffer; isBinary: boolean}> = []
         let pendingBytes = 0
@@ -111,6 +114,7 @@ export const TerminalRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
                 clearTimeout(sessionTimer)
                 terminal.close()
                 socket.close()
+                terminalLogger.info({event: 'terminal.closed', durationMs: Math.round(performance.now() - startedAt)}, 'Task terminal closed')
             }
             const resetIdleTimer = () => {
                 clearTimeout(idleTimer)
@@ -119,13 +123,17 @@ export const TerminalRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
             const sessionTimer = setTimeout(closeTerminal, MAX_SESSION_MILLISECONDS)
             resetIdleTimer()
             socket.send(JSON.stringify({type: 'ready'}))
+            terminalLogger.info({event: 'terminal.ready'}, 'Task terminal ready')
             terminal.stream.on('data', (chunk: Buffer) => {
                 if (socket.bufferedAmount + chunk.length > MAX_BUFFERED_OUTPUT_BYTES) return closeTerminal()
                 socket.send(Buffer.from(chunk), {binary: true})
             })
             terminal.stream.once('end', closeTerminal)
             terminal.stream.once('close', closeTerminal)
-            terminal.stream.once('error', closeTerminal)
+            terminal.stream.once('error', (err) => {
+                terminalLogger.error({event: 'terminal.stream.failed', err}, 'Task terminal stream failed')
+                closeTerminal()
+            })
             let pendingResize: TerminalResize | undefined
             let resizeInFlight = false
             const queueResize = (resize: TerminalResize) => {
@@ -139,7 +147,8 @@ export const TerminalRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
                             pendingResize = undefined
                             await terminal.resize(nextResize.columns, nextResize.rows)
                         }
-                    } catch {
+                    } catch (err) {
+                        terminalLogger.error({event: 'terminal.resize.failed', err}, 'Task terminal resize failed')
                         closeTerminal()
                     } finally {
                         pendingResize = undefined
@@ -163,7 +172,8 @@ export const TerminalRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
             pendingInput.length = 0
             socket.once('close', closeTerminal)
             socket.once('error', closeTerminal)
-        } catch {
+        } catch (err) {
+            terminalLogger.error({event: 'terminal.open.failed', err}, 'Unable to open task terminal')
             socket.close(1011, 'Terminal unavailable')
         }
     })

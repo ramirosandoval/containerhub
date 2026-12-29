@@ -1,4 +1,4 @@
-import winston from 'winston'
+import {logger} from '../../../Logger.js'
 import Docker from 'dockerode'
 import {AuditServiceFactory} from '@drax/audit-back'
 import {ITaskMonitorization} from '../models/TaskMonitorization.js'
@@ -6,6 +6,7 @@ import {TaskMonitorizationFactory} from '../factory/TaskMonitorizationFactory.js
 import {SettingsService} from '../../settings/services/SettingsService.js'
 
 const docker = new Docker({socketPath: process.env.DOCKER_SOCKET_PATH ?? '/var/run/docker.sock'})
+const taskLogger = logger.child({component: 'monitoring.tasks'})
 
 class TaskMonitorizationsManager {
     private static instance: TaskMonitorizationsManager
@@ -52,7 +53,7 @@ class TaskMonitorizationsManager {
 
             await this.purgeTaskMonitorizationsThatSurpassMaxQuantity()
         } catch (error) {
-            winston.error(`Error loading task monitorizations from db: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.load_failed', err: error}, 'Failed to load task monitorizations')
         }
     }
 
@@ -71,8 +72,9 @@ class TaskMonitorizationsManager {
             await this.createTaskMonitorizationsFromRunningTasks(runningDockerTasks, allServices, allNodes)
             await this.createTaskMonitorizationsFromRemovedTasks(runningDockerTasks)
             await this.purgeTaskMonitorizationsThatSurpassMaxQuantity()
+            taskLogger.debug({event: 'monitoring.tasks.sweep_completed', runningTasks: runningDockerTasks.length, trackedTasks: this.memoryTaskMonitorizations.length}, 'Task monitoring sweep completed')
         } catch (error) {
-            winston.error(`Error while checking tasks for monitorization: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.sweep_failed', err: error}, 'Task monitoring sweep failed')
         } finally {
             if (this.started) {
                 this.timeoutId = setTimeout(() => this.checkTasks(), this.checkInterval)
@@ -103,7 +105,7 @@ class TaskMonitorizationsManager {
                 }
             }
         } catch (error) {
-            winston.error(`Error in createTaskMonitorizationsFromRemovedTasks: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.removed_failed', err: error}, 'Failed to monitor removed tasks')
         }
     }
 
@@ -123,7 +125,7 @@ class TaskMonitorizationsManager {
                 }
             }
         } catch (error) {
-            winston.error(`Error in createTaskMonitorizationsFromRunningTasks: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.running_failed', err: error}, 'Failed to monitor running tasks')
         }
     }
 
@@ -147,7 +149,7 @@ class TaskMonitorizationsManager {
             const doc = await TaskMonitorizationFactory.getRepository().createDoc(docData)
             this.memoryTaskMonitorizations.unshift(doc)
         } catch (error) {
-            winston.error(`Error saving new task monitorization: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.save_failed', taskId: task?.ID, serviceId: task?.ServiceID, err: error}, 'Failed to save task monitorization')
         }
     }
 
@@ -169,8 +171,8 @@ class TaskMonitorizationsManager {
             })
             const recentAudit = recentAudits[0]
             return recentAudit?.user?.username ?? null
-        } catch (e) {
-            winston.warn(`Could not query audit for modifiedBy heuristic: ${e}`)
+        } catch (error) {
+            taskLogger.warn({event: 'monitoring.tasks.audit_failed', serviceId, err: error}, 'Task audit attribution unavailable')
             return null
         }
     }
@@ -182,7 +184,7 @@ class TaskMonitorizationsManager {
             }
             await TaskMonitorizationFactory.getRepository().purgeOld(this.maxTaskMonitorizationsQuantity)
         } catch (error) {
-            winston.error(`Error removing excess task monitorizations: ${error}`)
+            taskLogger.error({event: 'monitoring.tasks.prune_failed', err: error}, 'Failed to prune task monitorizations')
         }
     }
 }

@@ -68,7 +68,7 @@ test('monitoring entrypoint remains alive after collector startup', async (conte
     await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => reject(new Error('monitoring entrypoint did not start')), 5_000)
         worker.stdout?.on('data', (output: Buffer) => {
-            if (!output.toString().includes('MonitoringSample')) return
+            if (!output.toString().includes('monitoring.worker.started')) return
             clearTimeout(timeout)
             resolve()
         })

@@ -1,7 +1,10 @@
+import {logger} from '../../../Logger.js'
 import type {IMonitoring} from '../interfaces/IMonitoring.js'
 import type {IMonitoringMetrics} from '../interfaces/IMonitoringSample.js'
 import type {MonitoringService} from './MonitoringService.js'
 import type {MonitoringSampleService} from './MonitoringSampleService.js'
+
+const collectorLogger = logger.child({component: 'monitoring.collector'})
 
 export type ServiceStatistics = Array<{task: {id: string; nodeId?: string; state?: string}; metrics: IMonitoringMetrics | null}>
 
@@ -37,14 +40,15 @@ export class MonitoringCollector {
                     await this.samples.prune(configuration, now)
                 } catch (error) {
                     failures.push(configuration.serviceId)
-                    console.error('Monitoring collection failed', {
+                    collectorLogger.error({
+                        event: 'monitoring.collection.failed',
                         serviceId: configuration.serviceId,
                         serviceName: configuration.serviceName,
-                        error: error instanceof Error ? error.message : 'Unknown error'
-                    })
+                        err: error
+                    }, 'Monitoring collection failed')
                 }
             }
-            if (recorded || failures.length) console.info('Monitoring collection completed', {recorded, failures: failures.length})
+            if (recorded || failures.length) collectorLogger.debug({event: 'monitoring.collection.completed', recorded, failures: failures.length}, 'Monitoring collection completed')
             return {recorded, failures}
         } finally {
             this.collecting = false
@@ -73,7 +77,8 @@ export class MonitoringCollector {
             () => {
                 if (this.scheduledCollection === collection) this.scheduledCollection = undefined
             },
-            () => {
+            (error) => {
+                collectorLogger.error({event: 'monitoring.sweep.failed', err: error}, 'Monitoring collection sweep failed')
                 if (this.scheduledCollection === collection) this.scheduledCollection = undefined
             }
         )

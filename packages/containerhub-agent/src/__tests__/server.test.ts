@@ -7,6 +7,36 @@ import {join} from 'node:path'
 import test from 'node:test'
 import {buildAgentServer, readAgentServerConfig} from '../server.js'
 import type Docker from 'dockerode'
+import Fastify from 'fastify'
+import type {FastifyBaseLogger} from 'fastify'
+import pino from 'pino'
+import {configureHttpLogging, loggerOptions} from '../Logger.js'
+
+test('agent HTTP logs omit polling and emit one sanitized failure summary', async () => {
+    const records: Record<string, unknown>[] = []
+    const captureLogger: FastifyBaseLogger = pino({...loggerOptions, level: 'info'}, {
+        write: (line) => { records.push(JSON.parse(line)) }
+    })
+    const server = Fastify({loggerInstance: captureLogger, disableRequestLogging: true})
+    configureHttpLogging(server)
+    server.get('/poll', async () => ({ok: true}))
+    server.post('/failure', async () => {
+        throw Object.assign(new Error('private-error-message'), {
+            code: 'EACCES', cause: new Error('private-error-cause'), hostPath: '/private-host-path', password: 'private-password'
+        })
+    })
+    try {
+        assert.equal((await server.inject('/poll?token=private-query-token')).statusCode, 200)
+        assert.equal(records.length, 0)
+        assert.equal((await server.inject({method: 'POST', url: '/failure?token=private-query-token', payload: {password: 'private-password'}})).statusCode, 500)
+        assert.equal(records.length, 1)
+        assert.equal(records[0]!.event, 'http.completed')
+        assert.equal(records[0]!.route, '/failure')
+        assert.equal(records[0]!.level, 50)
+        assert.deepEqual(records[0]!.err, {type: 'Error', code: 'EACCES'})
+        assert.doesNotMatch(JSON.stringify(records), /private-/)
+    } finally { await server.close() }
+})
 
 test('agent stats validates the container identifier and reads its local daemon', async () => {
     const containerId = 'a'.repeat(64)

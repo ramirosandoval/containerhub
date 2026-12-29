@@ -11,6 +11,7 @@ const updates: DockerServiceSpec[] = []
 let serviceNames: string[] = []
 let createErrorCode: number | undefined
 let revealOnSecondList = false
+let appearOnCreate = false
 let serviceListCalls = 0
 
 class DockerStub {
@@ -24,6 +25,7 @@ class DockerStub {
 
     createService(spec: DockerServiceSpec) {
         createAttempts.push(spec)
+        if (appearOnCreate && spec.Name) serviceNames.push(spec.Name)
         if (createErrorCode || serviceNames.includes(spec.Name ?? '')) {
             throw Object.assign(new Error('Docker creation failed'), {statusCode: createErrorCode ?? 409})
         }
@@ -66,6 +68,7 @@ test.beforeEach(() => {
     serviceNames = []
     createErrorCode = undefined
     revealOnSecondList = false
+    appearOnCreate = false
     serviceListCalls = 0
 })
 
@@ -97,7 +100,7 @@ test('POST creates a new service with CREATE alone', async () => {
         assert.equal(response.json().id, 'created-service')
         assert.equal(createAttempts.length, 1)
         assert.equal(updates.length, 0)
-        assert.equal(auditRecords.at(-1)?.action, 'CREATE')
+        assert.deepEqual(auditRecords.map(record => record.action), ['CREATE'])
     } finally { await server.close() }
 })
 
@@ -108,11 +111,12 @@ test('POST existing requires CREATE and UPDATE before side effects', async () =>
         const denied = await post(server, 'create-only')
         assert.equal(denied.statusCode, 403)
         assert.deepEqual([createAttempts.length, networkCreates.length, updates.length], [0, 0, 0])
+        assert.equal(auditRecords.length, 0)
         const allowed = await post(server, 'both')
         assert.equal(allowed.statusCode, 200)
         assert.equal(allowed.json().id, 'existing-service')
         assert.deepEqual([createAttempts.length, updates.length], [0, 1])
-        assert.equal(auditRecords.at(-1)?.action, 'UPDATE')
+        assert.deepEqual(auditRecords.map(record => record.action), ['UPDATE'])
     } finally { await server.close() }
 })
 
@@ -128,28 +132,42 @@ test('POST existing still requires CREATE and full create payload', async () => 
 })
 
 test('POST retries exact-name create conflict only with UPDATE permission', async () => {
-    serviceNames = ['stack_api']
     createErrorCode = 409
-    revealOnSecondList = true
+    appearOnCreate = true
     const server = await serviceServer()
     try {
         const response = await post(server, 'both')
         assert.equal(response.statusCode, 200)
         assert.equal(response.json().id, 'existing-service')
+        assert.equal(createAttempts.length, 1, 'Docker create must encounter the conflict')
         assert.equal(serviceListCalls, 2)
         assert.equal(updates.length, 1)
-        assert.equal(auditRecords.at(-1)?.action, 'UPDATE')
+        assert.deepEqual(auditRecords.map(record => record.action), ['UPDATE'])
     } finally { await server.close() }
 })
 
 test('POST conflict without UPDATE cannot update the concurrently created service', async () => {
-    serviceNames = ['stack_api']
     createErrorCode = 409
+    appearOnCreate = true
+    const server = await serviceServer()
+    try {
+        const response = await post(server, 'create-only')
+        assert.equal(createAttempts.length, 1, 'Docker create must encounter the conflict')
+        assert.deepEqual({statusCode: response.statusCode, updates: updates.length, audits: auditRecords},
+            {statusCode: 403, updates: 0, audits: []})
+        assert.equal(serviceListCalls, 2)
+    } finally { await server.close() }
+})
+
+test('POST service appearing after the first lookup cannot bypass UPDATE authorization', async () => {
+    serviceNames = ['stack_api']
     revealOnSecondList = true
     const server = await serviceServer()
     try {
-        assert.equal((await post(server, 'create-only')).statusCode, 403)
-        assert.equal(updates.length, 0)
+        const response = await post(server, 'create-only')
+        assert.deepEqual({statusCode: response.statusCode, updates: updates.length, audits: auditRecords},
+            {statusCode: 403, updates: 0, audits: []})
+        assert.equal(serviceListCalls, 2)
     } finally { await server.close() }
 })
 

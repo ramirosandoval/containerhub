@@ -2,17 +2,29 @@ import assert from 'node:assert/strict'
 import {mkdtemp, rm} from 'node:fs/promises'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
-import test from 'node:test'
+import test, {mock} from 'node:test'
+import type {LightMyRequestResponse} from 'fastify'
 
 process.env.DRAX_APIKEY_CACHE_TTL = '1'
+
+let serviceListRequests = 0
+class DockerStub {
+    listServices() {
+        serviceListRequests += 1
+        return Promise.resolve([])
+    }
+}
+const dockerMock = mock.module('dockerode', {defaultExport: DockerStub})
+test.after(() => dockerMock.restore())
 
 const {default: SetupContainerHub} = await import('../../setup/SetupContainerHub.js')
 const {default: YogaFastifyServerFactory} = await import('../YogaFastifyServerFactory.js')
 
 type LoginResponse = {accessToken?: string}
 type UserApiKeyResponse = {_id?: string; secret?: string}
+type ServiceQueryResponse = {data?: {fetchService: null | unknown[]}; errors?: unknown[]}
 
-test('accepts a Drax user API key for a protected route and rejects it after deletion', async () => {
+test('authenticates JWT and API keys through REST and GraphQL and rejects invalid or revoked keys', async () => {
     const temporaryDirectory = await mkdtemp(join(tmpdir(), 'containerhub-api-key-'))
     const previousEnvironment = {...process.env}
     let server: ReturnType<typeof YogaFastifyServerFactory> | undefined
@@ -74,6 +86,21 @@ test('accepts a Drax user API key for a protected route and rejects it after del
         })
         assert.equal(legacyBearerApiKeyResponse.statusCode, 200)
 
+        const authenticatedHeaders: Array<Record<string, string>> = [
+            {authorization: `Bearer ${accessToken}`},
+            {'x-api-key': createdApiKey.secret},
+            {authorization: `Bearer ${createdApiKey.secret}`}
+        ]
+        for (const headers of authenticatedHeaders) {
+            const graphqlResponse: LightMyRequestResponse = await server.fastify.inject({
+                method: 'POST', url: '/graphql', headers,
+                payload: {query: '{ fetchService { id } }'}
+            })
+            assert.equal(graphqlResponse.statusCode, 200)
+            assert.deepEqual(graphqlResponse.json(), {data: {fetchService: []}})
+        }
+        assert.equal(serviceListRequests, authenticatedHeaders.length)
+
         const anonymousResponse = await server.fastify.inject({method: 'GET', url: '/api/services/health'})
         assert.equal(anonymousResponse.statusCode, 401)
 
@@ -83,6 +110,34 @@ test('accepts a Drax user API key for a protected route and rejects it after del
             headers: {'x-api-key': '00000000-0000-4000-8000-000000000000'}
         })
         assert.equal(invalidKeyResponse.statusCode, 401)
+
+        const invalidBearerKeyResponse = await server.fastify.inject({
+            method: 'GET', url: '/api/services/health',
+            headers: {authorization: 'Bearer 00000000-0000-4000-8000-000000000000'}
+        })
+        assert.equal(invalidBearerKeyResponse.statusCode, 401)
+
+        const invalidJwtResponse = await server.fastify.inject({
+            method: 'GET', url: '/api/services/health',
+            headers: {authorization: 'Bearer header.payload.signature'}
+        })
+        assert.equal(invalidJwtResponse.statusCode, 401)
+
+        const unauthenticatedHeaders: Array<Record<string, string>> = [
+            {},
+            {'x-api-key': '00000000-0000-4000-8000-000000000000'},
+            {authorization: 'Bearer 00000000-0000-4000-8000-000000000000'}
+        ]
+        for (const headers of unauthenticatedHeaders) {
+            const graphqlResponse: LightMyRequestResponse = await server.fastify.inject({
+                method: 'POST', url: '/graphql', headers,
+                payload: {query: '{ fetchService { id } }'}
+            })
+            const graphqlBody = graphqlResponse.json<ServiceQueryResponse>()
+            assert.deepEqual(graphqlBody.data, {fetchService: null})
+            assert.equal(graphqlBody.errors?.length, 1)
+        }
+        assert.equal(serviceListRequests, authenticatedHeaders.length)
 
         const deleteKeyResponse = await server.fastify.inject({
             method: 'DELETE',
@@ -105,6 +160,23 @@ test('accepts a Drax user API key for a protected route and rejects it after del
             headers: {authorization: `Bearer ${createdApiKey.secret}`}
         })
         assert.equal(revokedLegacyBearerResponse.statusCode, 401)
+
+        for (const headers of authenticatedHeaders.slice(1)) {
+            const graphqlResponse: LightMyRequestResponse = await server.fastify.inject({
+                method: 'POST', url: '/graphql', headers,
+                payload: {query: '{ fetchService { id } }'}
+            })
+            const graphqlBody = graphqlResponse.json<ServiceQueryResponse>()
+            assert.deepEqual(graphqlBody.data, {fetchService: null})
+            assert.equal(graphqlBody.errors?.length, 1)
+        }
+        assert.equal(serviceListRequests, authenticatedHeaders.length)
+
+        const jwtAfterRevocationResponse = await server.fastify.inject({
+            method: 'GET', url: '/api/services/health',
+            headers: {authorization: `Bearer ${accessToken}`}
+        })
+        assert.equal(jwtAfterRevocationResponse.statusCode, 200)
     } finally {
         await server?.fastify.close()
         process.env = previousEnvironment

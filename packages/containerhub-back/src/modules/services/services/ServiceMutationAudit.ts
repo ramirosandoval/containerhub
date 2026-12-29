@@ -1,4 +1,7 @@
 import type {IAuditBase} from '@drax/audit-share'
+import {logger} from '../../../Logger.js'
+
+const auditLogger = logger.child({component: 'audit'})
 
 export type ServiceMutationContext = {
     user: {
@@ -42,8 +45,8 @@ export async function registerServiceMutation(action: string, serviceId: string,
     try {
         const {AuditServiceFactory} = await import('@drax/audit-back')
         await AuditServiceFactory.instance.create(record)
-    } catch (e) {
-        console.error(`Failed to persist ${action} audit for service ${serviceId}:`, e)
+    } catch (err) {
+        auditLogger.error({event: 'audit.persist.failed', action, serviceId, requestId: context.requestId, err}, 'Failed to persist service mutation audit')
     }
 }
 
@@ -63,7 +66,7 @@ export async function registerNetworkMutation(action: string, networkId: string,
     try {
         const {AuditServiceFactory} = await import('@drax/audit-back')
         await AuditServiceFactory.instance.create(record)
-    } catch (e) {
-        console.error(`Failed to persist ${action} audit for network ${networkId}:`, e)
+    } catch (err) {
+        auditLogger.error({event: 'audit.persist.failed', action, networkId, requestId: context.requestId, err}, 'Failed to persist network mutation audit')
     }
 }

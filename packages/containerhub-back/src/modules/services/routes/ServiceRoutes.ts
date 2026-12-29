@@ -1,5 +1,5 @@
 import type {FastifyInstance, FastifyPluginAsync} from 'fastify'
-import {CommonController, NotFoundError, ZodErrorToValidationError} from '@drax/common-back'
+import {CommonController, NotFoundError, ValidationError, ZodErrorToValidationError} from '@drax/common-back'
 import {z} from 'zod'
 import {DockerPermissions} from '../permissions/DockerPermissions.js'
 import {requirePermission} from './requirePermission.js'
@@ -80,6 +80,7 @@ export const ServiceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
                 return await updateService(raced.id, input, mutation, options)
             }
         } catch (error) {
+            if (error instanceof ValidationError) return reply.status(error.statusCode).send(error.body)
             if (error && typeof error === 'object' && 'statusCode' in error) throw error
             return controller.handleError(error, reply)
         }
@@ -88,6 +89,7 @@ export const ServiceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
         try {
             return await updateService(request.params.service, request.body, serviceMutationContext(request), serviceReadOptions(request))
         } catch (error) {
+            if (error instanceof ValidationError) return reply.status(error.statusCode).send(error.body)
             if (error && typeof error === 'object' && 'statusCode' in error) throw error
             return controller.handleError(error, reply)
         }
@@ -121,11 +123,16 @@ export const ServiceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
         }
     }, async (request: any) => fetchTaskInspect(request.params.taskId, serviceReadOptions(request)))
     fastify.get('/api/docker/task/:taskid/stats', protectedRoute(DockerPermissions.View), async (request: any) => fetchTaskStats(request.params.taskid))
-    fastify.get('/api/docker/task/:taskId/logs', protectedRoute(DockerPermissions.Logs), async (request: any) => {
-        // TODO: implement caching strategy for application settings
-        const settings = await SettingsService.getSettings()
-        const tail = parseTaskLogTail(request.query?.tail ?? 30, settings.maxLogsLines)
-        return fetchTaskLogs(request.params.taskId, tail)
+    fastify.get('/api/docker/task/:taskId/logs', protectedRoute(DockerPermissions.Logs), async (request: any, reply) => {
+        try {
+            // TODO: implement caching strategy for application settings
+            const settings = await SettingsService.getSettings()
+            const tail = parseTaskLogTail(request.query?.tail ?? 30, settings.maxLogsLines)
+            return fetchTaskLogs(request.params.taskId, tail)
+        } catch (error) {
+            if (error instanceof Error && !('statusCode' in error)) throw Object.assign(error, {statusCode: 400})
+            throw error
+        }
     })
     ;(fastify.get as any)('/api/docker/task/:taskId/logs/stream', {
         ...protectedRoute(DockerPermissions.Logs),
@@ -140,7 +147,8 @@ export const ServiceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
             try {
                 stopStreaming = await streamTaskLogs(request.params.taskId, await taskLogFilters(payload), (logLine) => socket.send(`${logLine}\n`), () => socket.close())
                 if (closed) stopStreaming()
-            } catch {
+            } catch (err) {
+                request.log.error({event: 'task.logs.open.failed', taskId: request.params.taskId, err}, 'Unable to open task log stream')
                 socket.close(1011)
             }
         })
@@ -150,12 +158,17 @@ export const ServiceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
     fastify.get('/api/docker/logs/config', protectedRoute(DockerPermissions.Logs), async () => ({
         maxLogsLines: (await SettingsService.getSettings()).maxLogsLines
     }))
-    fastify.get('/api/docker/logs/:stackName/:serviceName', protectedRoute(DockerPermissions.Logs), async (request: any) => {
-        // TODO: implement caching strategy for application settings
-        const settings = await SettingsService.getSettings()
-        const lines = parseTaskLogTail(request.query?.lines ?? 30, settings.maxLogsLines)
-        return fetchLogs(request.params.stackName, request.params.serviceName, lines,
-            typeof request.query?.search === 'string' ? request.query.search : undefined)
+    fastify.get('/api/docker/logs/:stackName/:serviceName', protectedRoute(DockerPermissions.Logs), async (request: any, reply) => {
+        try {
+            // TODO: implement caching strategy for application settings
+            const settings = await SettingsService.getSettings()
+            const lines = parseTaskLogTail(request.query?.lines ?? 30, settings.maxLogsLines)
+            return fetchLogs(request.params.stackName, request.params.serviceName, lines,
+                typeof request.query?.search === 'string' ? request.query.search : undefined)
+        } catch (error) {
+            if (error instanceof Error && !('statusCode' in error)) throw Object.assign(error, {statusCode: 400})
+            throw error
+        }
     })
 
     fastify.get('/api/docker/nodes', protectedRoute(DockerPermissions.NodesFetch), async () => fetchNodes())

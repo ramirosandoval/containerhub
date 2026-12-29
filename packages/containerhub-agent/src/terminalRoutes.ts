@@ -31,9 +31,13 @@ export const terminalRoutes: FastifyPluginAsync<TerminalOptions> = async (server
         let resizing = false
         let pendingSize: {w: number; h: number} | undefined
         let idleTimer: ReturnType<typeof setTimeout>
-        const close = (code = 1000) => {
+        const close = (code = 1000, err?: unknown) => {
             if (closed) return
             closed = true
+            request.log[code === 1011 ? 'error' : code === 1000 ? 'info' : 'warn']({
+                event: 'terminal.closed', nodeId, containerId: request.params.containerId,
+                taskId: request.query.taskId, closeCode: code, err
+            }, 'Terminal session closed')
             clearTimeout(idleTimer)
             clearTimeout(sessionTimer)
             clearTimeout(startTimer)
@@ -55,7 +59,7 @@ export const terminalRoutes: FastifyPluginAsync<TerminalOptions> = async (server
         startTimer.unref()
         resetIdle()
         socket.once('close', () => close())
-        socket.once('error', () => close(1011))
+        socket.once('error', (error) => close(1011, error))
         socket.on('message', (payload, isBinary) => {
             if (closed) return
             resetIdle()
@@ -83,7 +87,7 @@ export const terminalRoutes: FastifyPluginAsync<TerminalOptions> = async (server
                         pendingSize = undefined
                         await terminalExec!.resize(size)
                     }
-                })().catch(() => close(1011)).finally(() => { resizing = false })
+                })().catch((error: unknown) => close(1011, error)).finally(() => { resizing = false })
             } catch { close(1008) }
         })
         void (async () => {
@@ -101,19 +105,22 @@ export const terminalRoutes: FastifyPluginAsync<TerminalOptions> = async (server
             stream = await terminalExec.start({hijack: true, stdin: true, Tty: true})
             if (closed) { stream.destroy(); return }
             clearTimeout(startTimer)
-            stream.once('error', () => close(1011))
+            stream.once('error', (error) => close(1011, error))
             stream.once('end', () => close())
             stream.once('close', () => close())
             socket.send(JSON.stringify({type: 'ready', nodeId}))
+            request.log.info({
+                event: 'terminal.ready', nodeId, containerId: request.params.containerId, taskId: request.query.taskId
+            }, 'Terminal session ready')
             stream.on('data', (chunk: Buffer) => {
                 if (closed || socket.readyState !== WebSocket.OPEN) return close()
                 if (socket.bufferedAmount + chunk.length > MAX_BUFFERED_BYTES) return close(1009)
                 stream!.pause()
                 socket.send(chunk, {binary: true}, (error) => {
-                    if (error) close(1011)
+                    if (error) close(1011, error)
                     else if (!closed) stream!.resume()
                 })
             })
-        })().catch(() => close(1011))
+        })().catch((error: unknown) => close(1011, error))
     })
 }

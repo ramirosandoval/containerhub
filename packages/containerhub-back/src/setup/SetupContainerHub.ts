@@ -13,6 +13,9 @@ import type {IUserCreate} from '@drax/identity-share'
 import {AuditPermissions} from '@drax/audit-back'
 import {DockerPermissions, dockerPermissions} from '../modules/services/permissions/DockerPermissions.js'
 import {loadContainerHubSecretsFromVault} from './VaultSecretLoader.js'
+import {logger} from '../Logger.js'
+
+const setupLogger = logger.child({component: 'startup'})
 
 const bootstrapEnabledEnvironmentVariable = 'CONTAINERHUB_BOOTSTRAP_ENABLED'
 const auditPermissions = Object.values(AuditPermissions)
@@ -151,9 +154,10 @@ export async function initializeContainerHubRuntime(): Promise<void> {
     LoadCommonConfigFromEnv()
     LoadIdentityConfigFromEnv()
     if (DraxConfig.getOrLoad(CommonConfig.DbEngine) === COMMON.DB_ENGINES.MONGODB) {
-        console.log('Connecting to MongoDB...')
+        setupLogger.info({event: 'database.connecting', databaseEngine: 'mongo'}, 'Connecting to database')
         const uri = DraxConfig.getOrLoad(CommonConfig.MongoDbUri)
         await new MongooseConector(uri).connect()
+        setupLogger.info({event: 'database.connected', databaseEngine: 'mongo'}, 'Database connected')
     }
 }
 
@@ -166,4 +170,5 @@ export default async function SetupContainerHub() {
         ...settingsPermissions
     ])
     await createRolesAndBootstrapUser(resolveContainerHubBootstrapUser())
+    setupLogger.info({event: 'setup.completed', databaseEngine: DraxConfig.getOrLoad(CommonConfig.DbEngine)}, 'ContainerHub setup completed')
 }

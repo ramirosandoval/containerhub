@@ -8,6 +8,9 @@
   ],
   "scripts": {
     "setup": "sh setup.sh",
+    "test": "npm run test --workspaces",
+    "test:stack": "python3 -m unittest discover -s tests -v",
+    "test:e2e": "npm run test:e2e -w @containerhub/front",
     "dev:back": "npm run dev -w @containerhub/back",
     "dev:front": "npm run dev -w @containerhub/front",
     "build:back": "npm run build -w @containerhub/back",
