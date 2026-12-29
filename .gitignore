@@ -23,3 +23,9 @@ QODER.md
 opencode.jsonc
 # Added by code-review-graph
 .code-review-graph/
+# Generated files
+.bug-hunter/
+.cache/
+.npm/
+__pycache__/
+/services-visual-playwright.config.mjs
