@@ -323,6 +323,44 @@ el login, exporta `CONTAINERHUB_BOOTSTRAP_ENABLED=false`, ejecuta
 mismo stack dedicado. Exportar variables en una shell **sin** redesplegar no
 cambia un servicio ya existente; el cambio dirigido anterior sí lo hace.
 
+### Autenticación LDAP
+
+LDAP está deshabilitado por defecto. Para habilitarlo, define estas variables
+**solo en el servicio `containerhub`** (ni el agente ni monitoring las usan):
+
+```ini
+DRAX_LDAP_ENABLED=true
+DRAX_LDAP_URL=ldap://ldap.example.internal:389
+DRAX_LDAP_USERS_DN=ou=People,dc=example,dc=internal
+DRAX_LDAP_RDN_ATTRIBUTE=cn
+DRAX_LDAP_GROUPS_DN=ou=group,dc=example,dc=internal
+DRAX_LDAP_STARTTLS=false
+DRAX_LDAP_DEBUG=true
+DRAX_LDAP_ROLE_MAPPING={"sudo":"Admin","developers":"Desarrollo"}
+DRAX_LDAP_DEFAULT_ROLE=Soporte
+```
+
+En Docker DevOps se cargan en la ficha `containerhub`. Con
+`docker-compose.yml`, expórtalas en la shell del manager antes de desplegar;
+las que no exportes no llegan al contenedor.
+
+- El login es el mismo formulario. Si el usuario existe en LDAP, valida contra
+  LDAP; si no existe o LDAP no responde, prueba la contraseña local.
+- En cada login LDAP se recalcula el rol: primero el mapping, después un rol con
+  el mismo nombre que el grupo y por último `DRAX_LDAP_DEFAULT_ROLE`. Un cambio
+  de rol hecho a mano en ContainerHub se pierde en el siguiente login LDAP.
+- Los roles nombrados deben existir en ContainerHub. `Operator`, del ejemplo de
+  Drax, **no existe** acá: usarlo rechaza el login. `Soporte` no tiene permisos.
+- Los nombres se comparan sin distinguir mayúsculas. Si la base conserva roles
+  legacy duplicados, como `admin` y `Admin`, el login se rechaza por ambigüedad.
+- `DRAX_LDAP_DEFAULT_TENANT` es opcional. Sin definirla, los usuarios LDAP
+  ingresan sin tenant.
+- El nodo manager debe llegar al puerto 389 del LDAP. Con `ldap://` sin StartTLS
+  las credenciales viajan sin cifrar entre ContainerHub y el directorio.
+
+Los rechazos se registran con `[LDAP]` en los logs del servicio, con la etapa y
+el motivo. Desactiva `DRAX_LDAP_DEBUG` al terminar el diagnóstico.
+
 ### Integración con Docker DevOps
 
 1. Despliega ContainerHub en paralelo y crea un usuario técnico con un rol que contenga solamente `DOCKER_VIEW`, `DOCKER_CONFIGURATION_VIEW`, `DOCKER_CREATE`, `DOCKER_UPDATE`, `DOCKER_REMOVE`, `DOCKER_NODES_FETCH` y `DOCKER_NETWORK_VIEW`.

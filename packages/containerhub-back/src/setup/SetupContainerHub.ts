@@ -11,9 +11,12 @@ import {
 } from '@drax/identity-back'
 import type {IUserCreate} from '@drax/identity-share'
 import {AuditPermissions} from '@drax/audit-back'
+import {SetupLdap} from '@drax/ldap-back'
 import {DockerPermissions, dockerPermissions} from '../modules/services/permissions/DockerPermissions.js'
 import {loadContainerHubSecretsFromVault} from './VaultSecretLoader.js'
 import {logger} from '../Logger.js'
+
+type BootstrapUser = IUserCreate & {password: string}
 
 const setupLogger = logger.child({component: 'startup'})
 
@@ -37,7 +40,7 @@ function requiredBootstrapValue(environment: NodeJS.ProcessEnv, variable: string
     return value
 }
 
-export function resolveContainerHubBootstrapUser(environment: NodeJS.ProcessEnv = process.env): IUserCreate | null {
+export function resolveContainerHubBootstrapUser(environment: NodeJS.ProcessEnv = process.env): BootstrapUser | null {
     const enabled = environment[bootstrapEnabledEnvironmentVariable]?.trim().toLowerCase()
     if (enabled === undefined || enabled === 'false') {
         return null
@@ -57,7 +60,7 @@ export function resolveContainerHubBootstrapUser(environment: NodeJS.ProcessEnv 
     }
 }
 
-async function createRolesAndBootstrapUser(bootstrapUser: IUserCreate | null) {
+async function createRolesAndBootstrapUser(bootstrapUser: BootstrapUser | null) {
     await CreateOrUpdateRole({
         name: 'Admin',
         permissions: [...dockerPermissions, ...identityPermissions, ...auditPermissions, ...settingsPermissions],
@@ -163,6 +166,7 @@ export async function initializeContainerHubRuntime(): Promise<void> {
 
 export default async function SetupContainerHub() {
     await initializeContainerHubRuntime()
+    await SetupLdap()
     LoadPermissions([
         ...dockerPermissions,
         ...auditPermissions,

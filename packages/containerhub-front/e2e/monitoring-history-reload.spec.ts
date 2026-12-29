@@ -4,7 +4,7 @@ test('failed history refresh does not show samples from the previous query', asy
     await page.addInitScript(() => {
         const payload = btoa(JSON.stringify({exp: Math.floor(Date.now() / 1000) + 3600}))
         localStorage.setItem('AuthStore', JSON.stringify({
-            accessToken: `test.${payload}.test`,
+            accessToken: `${btoa(JSON.stringify({alg: 'HS256'}))}.${payload}.test`,
             authUser: {role: {permissions: ['DOCKER_VIEW']}}
         }))
     })

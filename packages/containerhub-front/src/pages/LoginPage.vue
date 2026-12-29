@@ -1,18 +1,28 @@
 <script setup lang="ts">
-import {IdentityLogin} from '@drax/identity-vue'
+import {IdentityLogin, useAuth} from '@drax/identity-vue'
 import {computed} from 'vue'
 import {useRoute, useRouter} from 'vue-router'
 import {useDisplay, useTheme} from 'vuetify'
 import AnimatedBackground from '@/components/AnimatedBackground.vue'
+import {loginError} from '@/auth/loginError'
 
 const route = useRoute()
 const router = useRouter()
 const {mobile} = useDisplay()
+const {login} = useAuth()
 const theme = useTheme()
 const primaryColor = computed(() => theme.current.value.colors.primary)
 
 function switchTheme(): void {
     theme.toggle(['light', 'dark'])
+}
+
+async function authenticate(username: string, password: string, rememberMe?: boolean): Promise<void> {
+    try {
+        await login(username, password, rememberMe)
+    } catch (error) {
+        throw loginError(error)
+    }
 }
 
 function onLoginSuccess(): void {
@@ -37,7 +47,7 @@ function onLoginSuccess(): void {
                             <span class="login-brand__secondary">Hub</span>
                         </h2>
                     </div>
-                    <identity-login @login-success="onLoginSuccess"/>
+                    <identity-login :authenticate="authenticate" @login-success="onLoginSuccess"/>
                     <div class="d-flex justify-center mt-3">
                         <v-btn
                             :aria-label="$t('app.switchTheme')"

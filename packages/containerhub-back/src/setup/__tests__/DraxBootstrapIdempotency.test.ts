@@ -33,7 +33,7 @@ test('Drax bootstrap preserves the existing user password on repeated startup', 
         await SetupContainerHub()
         const storedUser = await UserServiceFactory().findByUsernameWithPassword(initialUsername)
 
-        assert.ok(storedUser)
+        assert.ok(storedUser?.password)
         assert.equal(AuthUtils.checkPassword(initialPassword, storedUser.password), true)
         assert.equal(AuthUtils.checkPassword(ignoredReplacementPassword, storedUser.password), false)
     } finally {

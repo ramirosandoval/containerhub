@@ -137,7 +137,7 @@ status and a configuration-variable name when applicable, **not** arbitrary
 messages, stacks, causes or validation values. Native Pino field redaction is
 an additional defense, not permission to log arbitrary provider objects.
 
-**Upstream boundary:** installed Drax 3.58.0 still writes directly to
+**Upstream boundary:** installed Drax 3.79.0 still writes directly to
 `console`, outside this Pino policy. Its `UserController.passwordRecoveryRequest`
 prints a recovery code (`@drax/identity-back/dist/controllers/UserController.js`),
 and common/identity/CRUD error handlers can dump validation values. These must
@@ -183,4 +183,5 @@ Remote ghost reconciliation, stats/charts and terminal have prior distributed
 proof with an mTLS agent. The current default stack is HTTP/WS; verify remote
 behavior with a ready worker before claiming deployment parity. Shared-Mongo
 existing-user login is a separate migration check, not a consequence of the
-default `containerhub` database. LDAP remains deferred.
+default `containerhub` database. LDAP login is
+available through `@drax/ldap-back`; see [the deployment guide](docs/DEPLOYMENT.md#autenticación-ldap).
