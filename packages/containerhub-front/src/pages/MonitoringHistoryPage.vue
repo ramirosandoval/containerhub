@@ -2,11 +2,11 @@
     <v-container fluid class="pa-4 history-page">
         <v-card>
             <v-toolbar>
-                <v-toolbar-title>{{ configuration?.serviceName ?? t('monitoring.history') }}</v-toolbar-title>
+                <v-toolbar-title><router-link v-if="configuration?.serviceId" :to="{name: 'services', query: {service: configuration.serviceId}}" class="text-primary text-decoration-underline">{{ configuration.serviceName }}</router-link><template v-else>{{ configuration?.serviceName ?? t('monitoring.history') }}</template></v-toolbar-title>
                 <v-spacer/>
                 <v-btn icon="mdi-refresh" :aria-label="t('monitoring.refresh')" :loading="loading" @click="load"/>
             </v-toolbar>
-            <v-card-subtitle v-if="configuration">{{ configuration.serviceStack || '—' }} · {{ configuration.collectionInterval }} · {{ t(`monitoring.${configuration.collectionType}`) }}</v-card-subtitle>
+            <v-card-subtitle v-if="configuration"><router-link v-if="configuration.serviceStack" :to="{name: 'stacks', query: {stack: configuration.serviceStack}}" class="text-primary text-decoration-underline">{{ configuration.serviceStack }}</router-link><template v-else>—</template> · {{ configuration.collectionInterval }} · {{ t(`monitoring.${configuration.collectionType}`) }}</v-card-subtitle>
             <v-card-text>
                 <v-alert v-if="error" type="error" variant="tonal" class="mb-4">{{ error }}</v-alert>
                 <v-row dense>
@@ -31,6 +31,8 @@
                     </v-row>
                     <v-data-table :headers="headers" :items="filteredSamples" :items-per-page="25" :items-per-page-options="[10, 25, 50, 100]" class="mt-4">
                         <template #item.sampledAt="{value}">{{ formatDateTime(String(value)) }}</template>
+                        <template #item.taskId="{value}"><router-link v-if="value" :to="{name: 'task-inspect', params: {taskId: value}}" class="text-primary text-decoration-underline">{{ value }}</router-link><template v-else>—</template></template>
+                        <template #item.nodeId="{value}"><router-link v-if="value && hasPermission('DOCKER_NODES_FETCH')" :to="{name: 'nodes', query: {node: value}}" class="text-primary text-decoration-underline">{{ value }}</router-link><template v-else>{{ value || '—' }}</template></template>
                         <template #item.cpu="{item}">{{ format(item.metrics.cpuUsage.cpuPercentage, '%') }}</template>
                         <template #item.memory="{item}">{{ format(bytesToGiB(item.metrics.memoryUsage.memoryTotalUsage), ' GB') }}</template>
                     </v-data-table>
@@ -43,6 +45,7 @@
 <script setup lang="ts">
 import {computed, onMounted, ref} from 'vue'
 import {formatDateTime} from '@drax/common-front'
+import {useAuth} from '@drax/identity-vue'
 import {useI18n} from 'vue-i18n'
 import {useRoute} from 'vue-router'
 import {restGet} from '@/rest'
@@ -55,6 +58,7 @@ type MonitoringSample = {
 type Chart = {title: string; current: string; values: Array<number | null>}
 
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 const route = useRoute()
 const configurationId = computed(() => String(route.params.id))
 const configuration = ref<MonitoringConfiguration>()

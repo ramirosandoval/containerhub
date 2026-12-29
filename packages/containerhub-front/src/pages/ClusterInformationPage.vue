@@ -8,8 +8,8 @@
                     <v-btn variant="text" :disabled="loading" @click="loadSummary">{{ t('cluster.retry') }}</v-btn>
                 </v-alert>
                 <v-list v-if="summary">
-                    <v-list-item :title="t('cluster.nodes')" :subtitle="String(summary.nodesQuantity)"/>
-                    <v-list-item :title="t('cluster.services')" :subtitle="String(summary.servicesQuantity)"/>
+                    <v-list-item :to="hasPermission('DOCKER_NODES_FETCH') ? {name: 'nodes'} : undefined" :title="t('cluster.nodes')" :subtitle="String(summary.nodesQuantity)"/>
+                    <v-list-item :to="{name: 'services'}" :title="t('cluster.services')" :subtitle="String(summary.servicesQuantity)"/>
                     <v-list-item :title="t('cluster.tasks')" :subtitle="String(summary.tasksQuantity)"/>
                 </v-list>
                 <p class="text-body-2 mt-2">{{ t('cluster.taskHint') }}</p>
@@ -30,12 +30,14 @@
 <script setup lang="ts">
 import {onMounted, ref, watch, onUnmounted} from 'vue'
 import {useI18n} from 'vue-i18n'
+import {useAuth} from '@drax/identity-vue'
 import {restGet} from '@/rest'
 import RefreshOptions, {type ClusterDisplayOptions} from './cluster/RefreshOptions.vue'
 import ClusterVisualizer from './cluster/ClusterVisualizer.vue'
 
 type ClusterSummary = {nodesQuantity: number; servicesQuantity: number; tasksQuantity: number}
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 const loading = ref(false)
 const failed = ref(false)
 const summary = ref<ClusterSummary>()

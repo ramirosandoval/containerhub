@@ -23,6 +23,8 @@
                         :items-per-page-options="[5, 10, 25, 50, 100]"
                         :item-selectable="service => !configuredServices[service.id]"
                     >
+                        <template #item.name="{item}"><router-link :to="{name: 'services', query: {service: item.id}}" target="_blank" rel="noopener noreferrer" class="text-primary text-decoration-underline" @click.stop>{{ item.name }}</router-link></template>
+                        <template #item.stack="{value}"><router-link v-if="value" :to="{name: 'stacks', query: {stack: value}}" target="_blank" rel="noopener noreferrer" class="text-primary text-decoration-underline" @click.stop>{{ value }}</router-link><template v-else>—</template></template>
                         <template #item.status="{item}">{{ configuredServices[item.id] ? t(`monitoring.${configuredServices[item.id]}`) : '—' }}</template>
                     </v-data-table>
                     <v-row class="mt-3">

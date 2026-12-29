@@ -28,3 +28,11 @@ test('does not attribute an unqualified image to a named GitLab registry', () =>
     assert.deepEqual(projectServiceUsage([...services, unqualifiedImage], 'registry.example/team/api').map(({id}) => id), ['one', 'two'])
     assert.deepEqual(projectServiceUsage([...services, unqualifiedImage], 'team/api').map(({id}) => id), ['one', 'two', 'docker-hub'])
 })
+
+test('uses the exact GitLab project path when its registry prefix is missing, including dotted namespaces', () => {
+    const personalService = {...services[0], id: 'personal', image: {...services[0].image, namespace: 'team.example'}}
+    assert.deepEqual(projectServiceUsage([...services, personalService], '', 'team.example/api').map(({id}) => id), ['personal'])
+    assert.deepEqual(projectServiceUsage(services, '', 'team/api').map(({id}) => id), ['one', 'two'])
+    assert.deepEqual(projectServiceUsage(services, '', 'another-team/api'), [])
+    assert.deepEqual(projectServiceUsage(services, 'other.example/team/api', 'team/api'), [])
+})

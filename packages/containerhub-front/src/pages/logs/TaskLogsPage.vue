@@ -2,7 +2,7 @@
     <v-container fluid class="pa-4">
         <v-card>
             <v-card-title>{{ t('taskLogs.title') }}</v-card-title>
-            <v-card-subtitle>{{ serviceName }} · {{ taskId }}</v-card-subtitle>
+            <v-card-subtitle><router-link v-if="typeof route.query.serviceId === 'string' && route.query.serviceId && authStore.hasPermission('DOCKER_VIEW')" :to="{name: 'services', query: {service: route.query.serviceId}}" class="text-primary text-decoration-underline">{{ serviceName }}</router-link><template v-else>{{ serviceName }}</template> · <router-link v-if="authStore.hasPermission('DOCKER_VIEW')" :to="{name: 'task-inspect', params: {taskId}}" class="text-primary text-decoration-underline">{{ taskId }}</router-link><template v-else>{{ taskId }}</template></v-card-subtitle>
             <v-card-text>
                 <div role="group" :aria-label="t('taskLogs.filters')" class="logs-controls mb-4">
                     <div class="logs-primary-filters">

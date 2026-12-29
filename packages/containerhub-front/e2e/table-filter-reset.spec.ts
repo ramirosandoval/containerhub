@@ -34,7 +34,7 @@ test('Services clears search and field filters on a new visit', async ({page}) =
         return route.fulfill({json: {data: {paginateServices: {items: matching, total: matching.length, page: 1, limit: 10}}}})
     })
     await page.goto('/services')
-    const rows = page.locator('main tbody > tr')
+    const rows = page.locator('main tbody > tr').filter({has: page.locator('.service-chip--name')})
     await expect(rows).toHaveCount(2)
     await page.getByRole('textbox', {name: 'Buscar'}).fill('team_alpha')
     await expect(rows).toHaveCount(1)

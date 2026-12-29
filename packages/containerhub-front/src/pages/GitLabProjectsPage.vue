@@ -78,7 +78,9 @@
                                 <v-divider class="my-4"/>
                                 <div class="d-flex flex-wrap align-center ga-2">
                                     <strong>{{ t('gitLabProjects.deployments') }}</strong>
-                                    <v-chip v-for="service in deployedServices(project(item))" :key="service.id" size="small" variant="outlined">{{ service.name }} · {{ service.image.tag }}</v-chip>
+                                    <v-chip v-for="service in deployedServices(project(item))" :key="service.id" size="small" variant="outlined">
+                                        <router-link :to="{name: 'services', query: {service: service.id}}" class="text-primary text-decoration-underline">{{ service.name }}</router-link> · <router-link :to="{name: 'registry-images', query: {repository: serviceRegistryTarget(service.image).repository, tag: service.image.tag ?? undefined}}" class="text-primary text-decoration-underline">{{ service.image.tag }}</router-link>
+                                    </v-chip>
                                 </div>
                                 <v-divider class="my-4"/>
                                 <div class="d-flex flex-wrap align-center ga-2 mb-3">
@@ -138,7 +140,7 @@ import {useCrudColumns} from '@drax/crud-vue/src/composables/UseCrudColumns'
 import {GitLabProjectsCrud, type GitLabProject} from '@/cruds/GitLabProjectsCrud'
 import {restGet} from '@/rest'
 import {fetchAllServices} from '@/services/serviceGraphql'
-import {projectRegistryTarget} from '@/images/registryImageReference'
+import {projectRegistryTarget, serviceRegistryTarget} from '@/images/registryImageReference'
 import {projectServiceUsage, type ServiceImageUsageInput} from '@/images/serviceImageUsage'
 
 type GitLabTag = {name: string}
@@ -236,7 +238,7 @@ function pipelineStatusColor(status: string): string | undefined {
 }
 
 function deployedServices(currentProject: GitLabProject): ServiceImageUsageInput[] {
-    return currentProject.container_registry_image_prefix ? projectServiceUsage(services.value, currentProject.container_registry_image_prefix) : []
+    return projectServiceUsage(services.value, currentProject.container_registry_image_prefix ?? '', currentProject.path_with_namespace)
 }
 
 function registryRoute(currentProject: GitLabProject) {

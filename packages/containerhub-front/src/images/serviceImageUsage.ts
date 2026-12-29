@@ -24,8 +24,10 @@ export function buildServiceImageUsage(services: ServiceImageUsageInput[]): Map<
     return usage
 }
 
-export function projectServiceUsage(services: ServiceImageUsageInput[], registryPrefix: string): ServiceImageUsageInput[] {
-    const projectTarget = projectRegistryTarget(registryPrefix)
+export function projectServiceUsage(services: ServiceImageUsageInput[], registryPrefix: string, projectRepository?: string): ServiceImageUsageInput[] {
+    const projectTarget = !registryPrefix && projectRepository
+        ? {repository: projectRepository, registryDomain: null}
+        : projectRegistryTarget(registryPrefix)
     return services.filter((service) => {
         const serviceTarget = serviceRegistryTarget(service.image)
         return serviceTarget.repository === projectTarget.repository

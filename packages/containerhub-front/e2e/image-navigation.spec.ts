@@ -30,22 +30,33 @@ async function authenticate(page: Page, permissions = ['DOCKER_VIEW']): Promise<
     await page.route('**/api/docker/version', route => route.fulfill({json: {Version: 'test', ApiVersion: 'test'}}))
 }
 
-async function mockServices(page: Page): Promise<void> {
+async function mockServices(page: Page, services = [service]): Promise<void> {
     await page.route('**/api/services**', route => route.abort())
-    await page.route('**/graphql', route => route.fulfill({json: {data: route.request().postDataJSON().query.includes('paginateServices')
-        ? {paginateServices: {items: [service], total: 1, page: 1, limit: 10}}
-        : {fetchService: [service]}}}))
+    await page.route('**/graphql', route => {
+        const request = route.request().postDataJSON() as {query: string; variables?: {filters?: string}}
+        const filters = JSON.parse(request.variables?.filters ?? '[]') as Array<{field: string; value: string | null}>
+        const matchingServices = services.filter(currentService => filters.every(({field, value}) =>
+            field !== 'image' || !value || currentService.image.fullname.includes(value) || currentService.image.nameWithTag.includes(value)))
+        return route.fulfill({json: {data: request.query.includes('paginateServices')
+            ? {paginateServices: {items: matchingServices, total: matchingServices.length, page: 1, limit: 10}}
+            : {fetchService: services}}})
+    })
 }
 
-test('opens the deployed service image in Registry with its tag and manifest details', async ({page}) => {
+test('opens image details by tag but returns to all repository services regardless of the selected tag', async ({page}) => {
+    await page.route('**/api/**', route => route.abort())
     await authenticate(page)
-    await mockServices(page)
+    const olderService = {...service, id: 'service-2', name: 'team_api_jobs',
+        image: {...service.image, tag: '2.3', nameWithTag: 'team/api:2.3', fullname: 'registry.example/team/api:2.3'}}
+    const unrelatedService = {...service, id: 'service-3', name: 'team_worker',
+        image: {...service.image, name: 'worker', nameWithTag: 'team/worker:2.4', fullname: 'registry.example/team/worker:2.4'}}
+    await mockServices(page, [service, olderService, unrelatedService])
     await page.route('**/api/registry/image**', async (route) => {
         const url = new URL(route.request().url())
         const body = url.pathname.endsWith('/tags')
-            ? {name: 'team/api', tags: ['2.4', 'latest']}
+            ? {name: 'team/api', tags: ['2.4', '2.3', 'latest']}
             : url.pathname.endsWith('/details')
-                ? {repository: 'team/api', reference: '2.4', digest: 'sha256:abc', mediaType: 'application/vnd.oci.image.manifest.v1+json', schemaVersion: 2, kind: 'image', layerCount: 3, compressedSize: 4096, platforms: []}
+                ? {repository: 'team/api', reference: url.searchParams.get('reference'), digest: 'sha256:abc', mediaType: 'application/vnd.oci.image.manifest.v1+json', schemaVersion: 2, kind: 'image', layerCount: 3, compressedSize: 4096, platforms: []}
                 : [{name: 'team/api', tags: null}]
         await route.fulfill({contentType: 'application/json', body: JSON.stringify(body)})
     })
@@ -57,17 +68,25 @@ test('opens the deployed service image in Registry with its tag and manifest det
     await expect(page.getByText('sha256:abc', {exact: true})).toBeVisible()
     await expect(page.getByText('2.4', {exact: true}).first()).toBeVisible()
     await expect(page.getByText('team_api', {exact: true})).toBeVisible()
+    const viewServices = page.getByRole('link', {name: /Ver servicios|View services/i})
+    await expect.poll(async () => new URL(await viewServices.getAttribute('href') ?? '', page.url()).searchParams.get('image')).toBe('team/api')
+    await page.locator('.tag-list .v-chip').filter({hasText: /^latest$/}).click()
+    await expect(page).toHaveURL(/tag=latest/)
+    await expect.poll(async () => new URL(await viewServices.getAttribute('href') ?? '', page.url()).searchParams.get('image')).toBe('team/api')
 
     const filteredRequest = page.waitForRequest((request) => {
         if (!request.url().endsWith('/graphql')) return false
         const body = request.postDataJSON() as {query: string; variables?: {filters?: string}}
         if (!body.query.includes('paginateServices')) return false
-        const filters = JSON.parse(body.variables?.filters ?? '[]') as Array<{field: string; value: string}>
-        return filters.some(({field, value}) => field === 'image' && value === 'registry.example/team/api:2.4')
+        const filters = JSON.parse(body.variables?.filters ?? '[]') as Array<{field: string; operator: string; value: string}>
+        return filters.some(({field, operator, value}) => field === 'image' && operator === 'like' && value === 'team/api')
     })
-    await page.getByRole('link', {name: /Ver servicios|View services/i}).click()
+    await viewServices.click()
     await filteredRequest
-    await expect.poll(() => new URL(page.url()).searchParams.get('image')).toBe('registry.example/team/api:2.4')
+    await expect.poll(() => new URL(page.url()).searchParams.get('image')).toBe('team/api')
+    await expect(page.getByText(service.name, {exact: true})).toBeVisible()
+    await expect(page.getByText(olderService.name, {exact: true})).toBeVisible()
+    await expect(page.getByText(unrelatedService.name, {exact: true})).toHaveCount(0)
 })
 
 test('task summary text can be selected and copied without activating its links', async ({page, context}) => {
@@ -159,7 +178,8 @@ test('task node remains plain text without node-list permission', async ({page})
     await expect(page.getByRole('link', {name: 'selection-node'})).toHaveCount(0)
 })
 
-test('searches GitLab projects and shows the selected tag pipeline jobs', async ({page}) => {
+test('counts GitLab deployments without a registry prefix and shows the selected tag pipeline jobs', async ({page}) => {
+    await page.route('**/api/**', route => route.abort())
     await authenticate(page)
     await mockServices(page)
     await page.route('**/api/gitlab/project**', async (route) => {
@@ -175,7 +195,7 @@ test('searches GitLab projects and shows the selected tag pipeline jobs', async 
                         {id: 9002, name: 'deploy_staging', stage: 'deploy', status: 'manual', allowFailure: true, webUrl: 'https://gitlab.example/team/api/-/jobs/9002', startedAt: null, finishedAt: null},
                     ],
                 }
-                : {items: [{id: 7, name: 'api', path_with_namespace: 'team/api', description: 'Team API', web_url: 'https://gitlab.example/team/api', last_activity_at: '2026-09-22T12:00:00Z', container_registry_image_prefix: 'registry.example/team/api'}], totalItems: 1}
+                : {items: [{id: 7, name: 'api', path_with_namespace: 'team/api', description: 'Team API', web_url: 'https://gitlab.example/team/api', last_activity_at: '2026-09-22T12:00:00Z'}], totalItems: 1}
         await route.fulfill({contentType: 'application/json', body: JSON.stringify(body)})
     })
 
@@ -184,6 +204,7 @@ test('searches GitLab projects and shows the selected tag pipeline jobs', async 
     const searchRequest = page.waitForRequest((request) => request.url().includes('/api/gitlab/project?') && new URL(request.url()).searchParams.get('search') === 'team api')
     await search.fill('team api')
     await searchRequest
+    await expect(page.getByText(/1 servicios desplegados|1 deployed services/)).toBeVisible()
     await page.getByRole('button', {name: /Ver detalles|View details/}).click()
 
     await expect(page.getByText(/Seleccioná un tag|Select a tag/)).toBeVisible()

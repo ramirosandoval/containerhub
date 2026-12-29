@@ -10,6 +10,7 @@
             <crud-refresh-button v-if="ServiceCrud.instance.isRefreshable !== false" @click="doPaginate"/>
         </v-toolbar>
         <v-card-text>
+            <v-alert v-if="paginationError" class="mb-4" type="error" variant="tonal">{{ paginationError }}</v-alert>
             <v-alert v-if="restartResults.length" class="mb-4" closable type="info" variant="tonal" @click:close="restartResults = []">
                 <div class="font-weight-bold mb-2">{{ t('services.restartResults') }}</div>
                 <div v-for="result in restartResults" :key="result.serviceId" class="d-flex align-center ga-2 mb-1">
@@ -36,6 +37,7 @@
             <v-btn
                 v-if="authStore.hasPermission('DOCKER_RESTART')"
                 :loading="restarting"
+                :disabled="busy"
                 prepend-icon="mdi-restart"
                 size="small"
                 variant="text"
@@ -44,6 +46,7 @@
             <v-btn
                 v-if="authStore.hasPermission('DOCKER_REMOVE')"
                 :loading="removing"
+                :disabled="busy"
                 color="error"
                 prepend-icon="mdi-delete"
                 size="small"
@@ -55,7 +58,7 @@
         <v-data-table-server
             v-model:items-per-page="itemsPerPage"
             v-model:page="page"
-            v-model="selected"
+            v-model="selectedIds"
             v-model:sort-by="sortBy"
             v-model:expanded="expanded"
             :headers="filteredHeaders"
@@ -68,25 +71,48 @@
             :search="search"
             :items-per-page-options="[5, 10, 20, 50]"
             item-value="id"
-            return-object
+            :item-selectable="() => !selectionLocked"
             show-expand
             :show-select="authStore.hasPermission('DOCKER_RESTART') || authStore.hasPermission('DOCKER_REMOVE')"
             @update:options="doPaginate"
         >
+            <template #header.data-table-select="{selectAll}">
+                <v-checkbox-btn
+                    :model-value="selected.length > 0 && selected.length === items.length"
+                    :indeterminate="selected.length > 0 && selected.length < items.length"
+                    :disabled="selectionLocked || !items.length"
+                    :aria-label="vuetifyTranslate('$vuetify.dataTable.ariaLabel.selectAll')"
+                    @update:model-value="selectAll"
+                />
+            </template>
             <template #bottom>
                 <v-data-table-footer :class="ServiceCrud.instance.footerClass" :items-per-page-options="[5, 10, 20, 50]"/>
             </template>
             <template #item.data-table-expand="{item, internalItem, isExpanded, toggleExpand}">
                 <v-btn :icon="isExpanded(internalItem) ? 'mdi-chevron-up' : 'mdi-chevron-down'" size="small" variant="text" @click.stop="toggleTasks(item, internalItem, isExpanded, toggleExpand)"/>
             </template>
-            <template #item.name="{item}"><strong v-if="service(item)">{{ service(item)?.name }}</strong></template>
+            <template #item.name="{item}">
+                <template v-for="url in [serviceUrl(service(item))]" :key="url ?? 'no-url'">
+                    <v-chip :href="url ?? undefined" :title="service(item)?.name" target="_blank" rel="noopener noreferrer" class="service-chip service-chip--name" color="primary" label size="small" variant="outlined"><span class="text-truncate">{{ service(item)?.name }}</span></v-chip>
+                </template>
+            </template>
+            <template #item.stack="{value}">
+                <v-chip v-if="value" :to="{name: 'stacks', query: {stack: value}}" :title="value" class="service-chip" color="primary" label size="small" variant="outlined"><span class="text-truncate">{{ value }}</span></v-chip>
+            </template>
             <template #item.image.nameWithTag="{item}">
                 <v-tooltip v-if="service(item)?.image?.fullname" location="bottom">
-                    <template #activator="{props}"><v-chip v-bind="props" class="text-truncate" label link size="small" style="max-width: 360px" variant="outlined" @click.stop="service(item) && openRegistry(service(item)!)">{{ service(item)?.image.nameWithTag }}</v-chip></template>
+                    <template #activator="{props}"><v-chip v-bind="props" class="service-chip" color="primary" label link size="small" variant="outlined" @click.stop="service(item) && openRegistry(service(item)!)"><span class="text-truncate">{{ service(item)?.image.nameWithTag }}</span></v-chip></template>
                     {{ service(item)?.image.fullname }}
                 </v-tooltip>
             </template>
-            <template #item.ports="{item}"><span v-if="service(item)?.ports.length">{{ service(item)?.ports.map(port => `${port.hostPort}:${port.containerPort}`).join(', ') }}</span><span v-else class="text-medium-emphasis">—</span></template>
+            <template #item.ports="{item}">
+                <div v-if="service(item)?.ports.length" class="service-ports">
+                    <v-chip v-for="(port, index) in service(item)?.ports" :key="index" class="service-port" color="primary" size="small" variant="outlined">
+                        <span class="service-port__published">{{ port.hostPort }}</span><span class="service-port__separator">:</span><span class="service-port__target">{{ port.containerPort }}</span>
+                    </v-chip>
+                </div>
+                <span v-else class="text-medium-emphasis">—</span>
+            </template>
             <template #item.createdAt="{value}">{{ format(value) }}</template>
             <template #item.updatedAt="{value}">{{ format(value) }}</template>
             <template #expanded-row="{columns, item}">
@@ -118,7 +144,7 @@
                 <v-card-actions>
                     <v-spacer/>
                     <v-btn :disabled="restarting" @click="restartDialog = false">{{ t('services.cancel') }}</v-btn>
-                    <v-btn :loading="restarting" color="primary" @click="restartSelected">{{ t('services.restart') }}</v-btn>
+                    <v-btn :loading="restarting" :disabled="busy || !selected.length" color="primary" @click="restartSelected">{{ t('services.restart') }}</v-btn>
                 </v-card-actions>
             </v-card>
         </v-dialog>
@@ -133,7 +159,7 @@
                 <v-card-actions>
                     <v-spacer/>
                     <v-btn :disabled="removing" @click="removeDialog = false">{{ t('services.cancel') }}</v-btn>
-                    <v-btn :loading="removing" color="error" @click="removeSelected">{{ t('services.remove') }}</v-btn>
+                    <v-btn :loading="removing" :disabled="busy || !selected.length" color="error" @click="removeSelected">{{ t('services.remove') }}</v-btn>
                 </v-card-actions>
             </v-card>
         </v-dialog>
@@ -147,13 +173,16 @@ import CrudFilterButton from '@drax/crud-vue/src/components/buttons/CrudFilterBu
 import CrudColumnsButton from '@drax/crud-vue/src/components/buttons/CrudColumnsButton.vue'
 import {useCrudColumns} from '@drax/crud-vue/src/composables/UseCrudColumns'
 import {formatDateTime} from '@drax/common-front'
-import {onMounted, ref, watch} from 'vue'
+import {computed, onBeforeUnmount, onMounted, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
+import {useLocale} from 'vuetify'
 import {useRoute, useRouter} from 'vue-router'
 import {useAuthStore} from '@drax/identity-vue'
 import type {IDraxFieldFilter} from '@drax/crud-share'
 import AutoCrudFilters from '@/components/AutoCrudFilters.vue'
 import {ServiceCrud, type Service} from '@/cruds/ServiceCrud'
+import {paginateServiceList} from '@/services/serviceGraphql'
+import {expandRangeFilters} from '@drax/crud-vue/src/helpers/CrudRangeFilters'
 import {restGet, restPost} from '@/rest'
 import {serviceRegistryTarget} from '@/images/registryImageReference'
 import {rememberTerminalTicket} from './terminalTickets'
@@ -167,32 +196,98 @@ type ServiceRemoveResult = {serviceId: string; success: boolean; error?: string}
 type ServiceRemoveViewResult = ServiceRemoveResult & {serviceName: string}
 
 const {t} = useI18n()
+const {t: vuetifyTranslate} = useLocale()
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
-const {prepareFilters, filters, applyFilters, clearFilters, doPaginate, items, itemsPerPage, loading, page, search, sortBy, totalItems, isDynamicFiltersEnable} = useCrud(ServiceCrud.instance)
+const {prepareFilters, filters, paginationError, items, itemsPerPage, loading, page, search, sortBy, totalItems, isDynamicFiltersEnable} = useCrud(ServiceCrud.instance)
 const {filteredHeaders} = useCrudColumns(ServiceCrud.instance)
-const expanded = ref<any[]>([])
+const expanded = ref<string[]>([])
 const tasks = ref<Record<string, ServiceTask[]>>({})
 const taskLoading = ref<Record<string, boolean>>({})
 const nodeNames = ref<Record<string, string>>({})
-const selected = ref<Service[]>([])
+const selectedIds = ref<string[]>([])
+const selected = computed(() => (items.value as unknown[]).map(service).filter((currentService): currentService is Service =>
+    currentService !== null && selectedIds.value.includes(currentService.id)))
 const restartDialog = ref(false)
 const restarting = ref(false)
 const restartResults = ref<ServiceRestartViewResult[]>([])
 const removeDialog = ref(false)
 const removing = ref(false)
 const removeResults = ref<ServiceRemoveViewResult[]>([])
+const busy = computed(() => loading.value || restarting.value || removing.value)
+const selectionLocked = computed(() => busy.value || restartDialog.value || removeDialog.value)
 const crudStore = useCrudStore(ServiceCrud.instance.name)
+let paginationRequest = 0
+let pageActive = true
 crudStore.$patch({search: '', dynamicFilters: []})
 prepareFilters()
 const hasInitialFilters = applyInitialFilter('stack', route.query.stack) || applyInitialFilter('image', route.query.image)
+const hasServiceReference = typeof route.query.service === 'string' && Boolean(route.query.service)
+if (hasServiceReference) {
+    crudStore.dynamicFilters.push({name: 'id', label: 'id', type: 'string', operator: 'eq', value: route.query.service})
+    crudStore.dynamicFiltersEnable = true
+}
 onMounted(async () => {
     await ServiceCrud.instance.loadFilterOptions()
-    if (hasInitialFilters) await applyFilters()
+    if (hasInitialFilters || hasServiceReference) await applyFilters()
 })
 
+onBeforeUnmount(() => {
+    pageActive = false
+    paginationRequest++
+    loading.value = false
+})
+
+async function doPaginate(): Promise<void> {
+    if (!pageActive) return
+    const request = ++paginationRequest
+    loading.value = true
+    paginationError.value = ''
+    try {
+        const servicesPage = await paginateServiceList({
+            page: page.value, limit: itemsPerPage.value, search: search.value,
+            orderBy: sortBy.value[0]?.key, order: sortBy.value[0]?.order,
+            filters: expandRangeFilters([...filters.value, ...crudStore.dynamicFilters])
+        })
+        if (request !== paginationRequest) return
+        crudStore.$patch({items: servicesPage.items, totalItems: servicesPage.total})
+    } catch (error) {
+        if (request !== paginationRequest) return
+        crudStore.$patch({items: [], totalItems: 0})
+        paginationError.value = error instanceof Error ? error.message : String(error)
+        console.error('Error paginating', error)
+    } finally {
+        if (request === paginationRequest) loading.value = false
+    }
+}
+
+async function applyFilters(): Promise<void> {
+    page.value = 1
+    await doPaginate()
+}
+
+async function clearFilters(): Promise<void> {
+    prepareFilters()
+    search.value = ''
+    await applyFilters()
+}
+
+watch([page, itemsPerPage, search, sortBy, filters, () => crudStore.dynamicFilters], () => {
+    selectedIds.value = []
+    expanded.value = []
+}, {deep: true, flush: 'sync'})
+
+watch(() => JSON.stringify(selected.value.map(({id}) => id)), () => {
+    if (restarting.value || removing.value) return
+    restartDialog.value = false
+    removeDialog.value = false
+}, {flush: 'sync'})
+
 watch(items, (currentItems) => {
+    const currentIds = new Set((currentItems as unknown[]).map(service).flatMap(currentService => currentService ? [currentService.id] : []))
+    selectedIds.value = selectedIds.value.filter(id => currentIds.has(id))
+    expanded.value = expanded.value.filter(id => currentIds.has(id))
     const hasActiveFilter = Boolean(search.value.trim())
         || filters.value.some(({operator, value}: any) => operator === 'range'
             ? Boolean(value?.from || value?.to)
@@ -203,7 +298,7 @@ watch(items, (currentItems) => {
 
     const onlyService = service(currentItems[0])
     if (!onlyService) return
-    expanded.value = [onlyService]
+    expanded.value = [onlyService.id]
     if (!tasks.value[onlyService.id] && !taskLoading.value[onlyService.id]) {
         void reloadTasks(onlyService).catch(error => console.error('Error loading service tasks', error))
     }
@@ -251,6 +346,16 @@ function service(item: unknown): Service | null {
     return item as Service
 }
 
+function serviceUrl(currentService: Service | null): string | null {
+    if (!currentService) return null
+    const port = currentService.ports.find(({hostPort, protocol}) => protocol.toUpperCase() === 'TCP'
+        && hostPort !== null && Number.isInteger(hostPort) && hostPort > 0 && hostPort <= 65535)
+    if (!port) return null
+    const url = new URL(window.location.origin)
+    url.port = String(port.hostPort)
+    return url.href
+}
+
 function format(value: unknown): string {
     return typeof value === 'string' ? formatDateTime(value) : '—'
 }
@@ -261,7 +366,7 @@ async function openRegistry(currentService: Service): Promise<void> {
 }
 
 function openLogs(task: ServiceTask, currentService: Service): void {
-    const logsUrl = router.resolve({name: 'task-logs', params: {taskId: task.id}, query: {service: currentService.name}}).href
+    const logsUrl = router.resolve({name: 'task-logs', params: {taskId: task.id}, query: {service: currentService.name, serviceId: currentService.id}}).href
     window.open(logsUrl, '_blank', 'noopener')
 }
 
@@ -282,20 +387,20 @@ async function openTerminal(task: ServiceTask, shell: 'sh' | 'bash'): Promise<vo
 }
 
 async function restartSelected(): Promise<void> {
-    if (!selected.value.length) return
+    if (busy.value || !restartDialog.value || !authStore.hasPermission('DOCKER_RESTART') || !selected.value.length) return
     restarting.value = true
     const selectedServices = [...selected.value]
     try {
-        const results = await restPost<ServiceRestartResult[]>('/api/docker/service/restart', {serviceIds: selected.value.map(({id}) => id)})
+        const results = await restPost<ServiceRestartResult[]>('/api/docker/service/restart', {serviceIds: selectedServices.map(({id}) => id)})
         restartResults.value = results.map((result) => ({...result, serviceName: selectedServices.find(({id}) => id === result.serviceId)?.name ?? result.serviceId}))
     } catch (error) {
         const message = error instanceof Error ? error.message : t('services.restartFailed')
         restartResults.value = selectedServices.map(({id, name}) => ({serviceId: id, serviceName: name, success: false, warnings: [], error: message}))
     } finally {
-        restarting.value = false
         restartDialog.value = false
-        selected.value = []
+        selectedIds.value = []
         await doPaginate()
+        restarting.value = false
     }
 }
 
@@ -305,20 +410,71 @@ function restartResultText(result: ServiceRestartViewResult): string {
 }
 
 async function removeSelected(): Promise<void> {
-    if (!selected.value.length) return
+    if (busy.value || !removeDialog.value || !authStore.hasPermission('DOCKER_REMOVE') || !selected.value.length) return
     removing.value = true
     const selectedServices = [...selected.value]
     try {
-        const results = await restPost<ServiceRemoveResult[]>('/api/docker/service/remove', {serviceIds: selected.value.map(({id}) => id)})
+        const results = await restPost<ServiceRemoveResult[]>('/api/docker/service/remove', {serviceIds: selectedServices.map(({id}) => id)})
         removeResults.value = results.map((result) => ({...result, serviceName: selectedServices.find(({id}) => id === result.serviceId)?.name ?? result.serviceId}))
     } catch (error) {
         const message = error instanceof Error ? error.message : t('services.removeFailed')
         removeResults.value = selectedServices.map(({id, name}) => ({serviceId: id, serviceName: name, success: false, error: message}))
     } finally {
-        removing.value = false
         removeDialog.value = false
-        selected.value = []
+        selectedIds.value = []
         await doPaginate()
+        removing.value = false
     }
 }
 </script>
+
+<style scoped>
+.service-ports {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    width: max-content;
+    min-width: 128px;
+    max-width: 240px;
+    padding-block: 8px;
+}
+
+.service-chip,
+.service-port {
+    height: 24px;
+    padding-inline: 10px;
+    border-color: rgba(var(--v-theme-primary), 0.22);
+    background-color: rgba(var(--v-theme-primary), 0.06);
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    letter-spacing: 0;
+}
+
+.service-chip {
+    max-width: 360px;
+    margin-block: 6px;
+    text-decoration: none;
+}
+
+.service-chip :deep(.v-chip__content) {
+    min-width: 0;
+}
+
+.service-chip--name {
+    font-weight: 600;
+}
+
+.service-port__published {
+    font-weight: 600;
+}
+
+.service-port__separator {
+    margin-inline: 3px;
+    color: rgba(var(--v-theme-on-surface), 0.38);
+}
+
+.service-port__target {
+    color: rgba(var(--v-theme-on-surface), 0.7);
+}
+</style>

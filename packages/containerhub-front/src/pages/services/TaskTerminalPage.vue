@@ -2,7 +2,7 @@
     <v-container fluid class="pa-4">
         <v-card>
             <v-card-title>{{ t('taskTerminal.title') }}</v-card-title>
-            <v-card-subtitle>{{ taskId }}</v-card-subtitle>
+            <v-card-subtitle><router-link v-if="hasPermission('DOCKER_VIEW')" :to="{name: 'task-inspect', params: {taskId}}" class="text-primary text-decoration-underline">{{ taskId }}</router-link><template v-else>{{ taskId }}</template></v-card-subtitle>
             <v-card-text>
                 <v-alert v-if="error" type="error">
                     {{ error }}
@@ -18,6 +18,7 @@
 <script setup lang="ts">
 import {onBeforeUnmount, onMounted, ref} from 'vue'
 import {useI18n} from 'vue-i18n'
+import {useAuth} from '@drax/identity-vue'
 import {useRoute} from 'vue-router'
 import {Terminal} from '@xterm/xterm'
 import {FitAddon} from '@xterm/addon-fit'
@@ -27,6 +28,7 @@ import {consumeTerminalTicket, type TerminalShell} from '@/pages/services/termin
 
 const route = useRoute()
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 const taskId = String(route.params.taskId)
 const terminalElement = ref<HTMLElement | null>(null)
 const connecting = ref(false)

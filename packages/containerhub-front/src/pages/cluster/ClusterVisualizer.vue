@@ -15,6 +15,7 @@
             v-model:expanded="expanded"
             show-expand
         >
+            <template #item.hostname="{item}"><router-link v-if="item.id && hasPermission('DOCKER_NODES_FETCH')" :to="{name: 'nodes', query: {node: item.id}}" class="text-primary text-decoration-underline">{{ item.hostname }}</router-link><template v-else>{{ item.hostname }}</template></template>
             <template v-slot:item.state="{ item }">
                 <v-chip :color="getNodeStatusColor(item.state)" size="small" class="text-white">{{ item.state }}</v-chip>
             </template>
@@ -50,10 +51,10 @@
                                     <v-chip :color="getTaskStateColor(task.state)" size="small" class="text-white">{{ task.state }}</v-chip>
                                 </template>
                                 <template v-slot:item.image.name="{ item: task }">
-                                    {{ task.image?.name }}
+                                    <router-link v-if="task.image?.name" :to="{name: 'registry-images', query: {repository: serviceRegistryTarget(task.image).repository, tag: task.image.tag ?? undefined}}" class="text-primary text-decoration-underline">{{ task.image.name }}</router-link>
                                 </template>
                                 <template v-slot:item.image.fullname="{ item: task }">
-                                    {{ task.image?.fullname }}
+                                    <router-link v-if="task.image?.name" :to="{name: 'registry-images', query: {repository: serviceRegistryTarget(task.image).repository, tag: task.image.tag ?? undefined}}" class="text-primary text-decoration-underline">{{ task.image.fullname }}</router-link><template v-else>{{ task.image?.fullname }}</template>
                                 </template>
                                 <template v-slot:item.updatedAt="{ item: task }">
                                     {{ new Date(task.updatedAt).toLocaleString() }}
@@ -70,6 +71,8 @@
 <script setup lang="ts">
 import {computed, ref} from 'vue'
 import {useI18n} from 'vue-i18n'
+import {useAuth} from '@drax/identity-vue'
+import {serviceRegistryTarget} from '@/images/registryImageReference'
 
 const props = defineProps<{
     nodes: any[]
@@ -79,6 +82,7 @@ const props = defineProps<{
 }>()
 
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 const expanded = ref<string[]>([])
 
 const headers = computed(() => {

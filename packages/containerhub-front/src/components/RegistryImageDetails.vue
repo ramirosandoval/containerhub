@@ -43,9 +43,9 @@
             <v-divider v-if="usage" class="my-4"/>
             <div v-if="usage" class="d-flex flex-wrap align-center ga-2">
                 <strong>{{ t('registryImages.deployedServices', {count: usage.services.length}) }}</strong>
-                <v-chip v-for="service in selectedServices" :key="service.id" size="small" variant="outlined">{{ service.name }}</v-chip>
+                <v-chip v-for="service in selectedServices" :key="service.id" :to="{name: 'services', query: {service: service.id}}" size="small" variant="outlined">{{ service.name }}</v-chip>
                 <v-spacer/>
-                <v-btn v-if="serviceReference" :to="{name: 'services', query: {image: serviceReference}}" prepend-icon="mdi-docker" size="small" variant="text">{{ t('registryImages.viewServices') }}</v-btn>
+                <v-btn v-if="repository" :to="{name: 'services', query: {image: repository}}" prepend-icon="mdi-docker" size="small" variant="text">{{ t('registryImages.viewServices') }}</v-btn>
             </div>
         </v-card-text>
     </v-card>
@@ -91,7 +91,6 @@ const orderedTags = computed(() => [...tags.value].sort((leftTag, rightTag) => {
 }))
 const filteredTags = computed(() => orderedTags.value.filter((tag) => tag.toLowerCase().includes(tagSearch.value.toLowerCase())))
 const selectedServices = computed(() => selectedTag.value ? props.usage?.tags.get(selectedTag.value) ?? [] : props.usage?.services ?? [])
-const serviceReference = computed(() => selectedServices.value[0]?.image.fullname ?? (selectedTag.value ? `${props.repository}:${selectedTag.value}` : ''))
 
 onMounted(loadTags)
 watch(() => props.initialTag, (tag) => {

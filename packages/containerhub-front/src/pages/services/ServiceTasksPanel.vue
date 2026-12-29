@@ -10,8 +10,11 @@
                         <td><v-chip :color="taskStateColor(task.state)" label size="small" variant="outlined">{{ task.state ?? '—' }}</v-chip></td>
                         <td>{{ format(task.createdAt) }}</td>
                         <td>{{ format(task.updatedAt) }}</td>
-                        <td>{{ nodeName(task.nodeId) }}</td>
-                        <td>{{ task.id }}</td>
+                        <td>
+                            <router-link v-if="task.nodeId && hasPermission('DOCKER_NODES_FETCH')" :to="{name: 'nodes', query: {node: task.nodeId}}" class="text-primary text-decoration-underline">{{ nodeName(task.nodeId) }}</router-link>
+                            <template v-else>{{ nodeName(task.nodeId) }}</template>
+                        </td>
+                        <td><router-link :to="{name: 'task-inspect', params: {taskId: task.id}}" class="text-primary text-decoration-underline">{{ task.id }}</router-link></td>
                         <td class="text-center">
                             <v-btn v-if="allowLogs" :aria-label="t('services.tasks.logs')" color="primary" icon="mdi-file-document-outline" size="small" variant="text" @click="emit('logs', task)"/>
                             <v-btn :aria-label="t('taskInspect.title')" color="primary" icon="mdi-information-outline" size="small" variant="text" @click="emit('inspect', task)"/>
@@ -31,6 +34,7 @@
 
 <script setup lang="ts">
 import {formatDateTime} from '@drax/common-front'
+import {useAuth} from '@drax/identity-vue'
 import {useI18n} from 'vue-i18n'
 import type {ServiceTask} from './taskContract'
 
@@ -49,6 +53,7 @@ const emit = defineEmits<{
     terminal: [task: ServiceTask, shell: 'sh' | 'bash']
 }>()
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 
 function format(value: unknown): string {
     return typeof value === 'string' ? formatDateTime(value) : '—'

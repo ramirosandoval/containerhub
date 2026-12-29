@@ -8,7 +8,10 @@
                 <v-select v-model="pollingInterval" class="polling-rate mx-3" density="compact" hide-details :items="pollingIntervals" :label="t('taskStatistics.interval')" @update:model-value="restartPolling"/>
                 <v-btn icon="mdi-refresh" :aria-label="t('taskStatistics.refresh')" :loading="loading" @click="loadStatistics"/>
             </v-toolbar>
-            <v-card-subtitle class="pt-3">{{ taskId }}<span v-if="statistics?.task.nodeId"> · {{ statistics.task.nodeId }}</span></v-card-subtitle>
+            <v-card-subtitle class="pt-3">
+                <router-link :to="{name: 'task-inspect', params: {taskId}}" class="text-primary text-decoration-underline">{{ taskId }}</router-link>
+                <span v-if="statistics?.task.nodeId"> · <router-link v-if="hasPermission('DOCKER_NODES_FETCH')" :to="{name: 'nodes', query: {node: statistics.task.nodeId}}" class="text-primary text-decoration-underline">{{ statistics.task.nodeId }}</router-link><template v-else>{{ statistics.task.nodeId }}</template></span>
+            </v-card-subtitle>
             <v-card-text>
                 <v-alert v-if="failed" :type="samples.length ? 'warning' : 'error'" variant="tonal" class="mb-4">
                     {{ t(samples.length ? 'taskStatistics.stale' : 'taskStatistics.error') }}
@@ -44,12 +47,14 @@
 <script setup lang="ts">
 import {computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch} from 'vue'
 import {formatDateTime} from '@drax/common-front'
+import {useAuth} from '@drax/identity-vue'
 import {useI18n} from 'vue-i18n'
 import {useRoute} from 'vue-router'
 import {restGet} from '@/rest'
 import {appendStatisticsSample, pollIntervalMilliseconds, sparklinePoints, type PollingInterval, type TaskStatisticsEnvelope, type TaskStatisticsMetrics} from './taskStatistics'
 
 const {t} = useI18n()
+const {hasPermission} = useAuth()
 const route = useRoute()
 const taskId = computed(() => String(route.params.taskId))
 const statistics = ref<TaskStatisticsEnvelope>()

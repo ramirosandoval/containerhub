@@ -4,7 +4,7 @@
             <div class="d-flex flex-wrap align-start justify-space-between ga-3">
                 <div class="inspect-heading">
                     <h1 class="text-h5 mb-1">{{ t('taskInspect.title') }}</h1>
-                    <p class="text-body-2">{{ t('taskInspect.service') }}: {{ serviceName || '—' }}</p>
+                    <p class="text-body-2">{{ t('taskInspect.service') }}: <router-link v-if="inspection?.ServiceID" :to="{name: 'services', query: {service: String(inspection.ServiceID)}}" draggable="false" class="text-primary text-decoration-underline" @click.capture="preserveSelection">{{ serviceName || inspection.ServiceID }}</router-link><template v-else>{{ serviceName || '—' }}</template></p>
                     <p class="text-caption text-medium-emphasis inspect-value mt-1">ID: {{ route.params.taskId }}</p>
                 </div>
                 <v-btn variant="tonal" prepend-icon="mdi-refresh" :loading="loading" @click="loadInspect">{{ t('taskInspect.refresh') }}</v-btn>
@@ -117,7 +117,21 @@ async function copyJson() {
         await navigator.clipboard.writeText(inspectionJson.value || '')
         copyFeedback.value = 'copied'
     } catch {
-        copyFeedback.value = 'copyError'
+        const copyField = document.createElement('textarea')
+        const previousFocus = document.activeElement
+        copyField.value = inspectionJson.value || ''
+        copyField.readOnly = true
+        copyField.style.cssText = 'position: fixed; top: 0; left: -9999px'
+        document.body.append(copyField)
+        try {
+            copyField.select()
+            copyFeedback.value = document.execCommand('copy') ? 'copied' : 'copyError'
+        } catch {
+            copyFeedback.value = 'copyError'
+        } finally {
+            copyField.remove()
+            if (previousFocus instanceof HTMLElement) previousFocus.focus({preventScroll: true})
+        }
     }
 }
 async function loadInspect() {

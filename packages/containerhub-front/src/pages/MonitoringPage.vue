@@ -23,6 +23,7 @@
                 :headers="filteredHeaders" :header-props="MonitoringCrud.instance.headerProps" :items="configurations" :items-length="totalItems" :loading="loading"
                 :density="MonitoringCrud.instance.tableDensity" :striped="MonitoringCrud.instance.tableStriped" :items-per-page-options="[5, 10, 25, 50, 100]" @update:options="doPaginate">
                 <template #bottom><v-data-table-footer :class="MonitoringCrud.instance.footerClass" :items-per-page-options="[5, 10, 25, 50, 100]"/></template>
+                <template #item.serviceName="{item}"><router-link v-if="item.serviceId" :to="{name: 'services', query: {service: item.serviceId}}" class="text-primary text-decoration-underline">{{ item.serviceName }}</router-link><template v-else>{{ item.serviceName }}</template></template>
                 <template #item.status="{item}"><v-chip :color="item.status === 'paused' ? 'warning' : 'primary'">{{ t(`monitoring.${item.status}`) }}</v-chip></template>
                 <template #item.period="{item}">{{ item.type === 'calendar' ? `${item.since} — ${item.until}` : `${item.holdingTime} ${t('monitoring.days')}` }}</template>
                 <template #item.actions="{item}">
